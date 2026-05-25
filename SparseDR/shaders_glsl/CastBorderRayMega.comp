@@ -1,0 +1,1193 @@
+#version 460
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+
+#include "common_glsl.h"
+struct AllBufferReferences
+{
+  uint dummy[2];
+};
+layout(binding = 0, set = 0) buffer data0 { uint border_pixels[]; }; // 
+layout(binding = 1, set = 0) buffer data1 { uint m_SdfSBSData[]; }; // 
+layout(binding = 2, set = 0) buffer data2 { float m_SdfSBSDataF[]; }; // 
+layout(binding = 3, set = 0) buffer data3 { SdfSBSHeader m_SdfSBSHeaders[]; }; // 
+layout(binding = 4, set = 0) buffer data4 { SdfSBSNode m_SdfSBSNodes[]; }; // 
+layout(binding = 5, set = 0) buffer data5 { uint m_SdfSBSRoots[]; }; // 
+layout(binding = 6, set = 0) buffer data6 { uint m_borderPixels[]; }; // 
+layout(binding = 7, set = 0) buffer data7 { float m_dLossTmp[]; }; // 
+layout(binding = 8, set = 0) buffer data8 { GeomData m_geomData[]; }; // 
+layout(binding = 9, set = 0) buffer data9 { float m_image_debug[]; }; // 
+layout(binding = 10, set = 0) buffer data10 { vec4 m_image_ref[]; }; // 
+layout(binding = 11, set = 0) buffer data11 { vec4 m_image_res[]; }; // 
+layout(binding = 12, set = 0) buffer data12 { InstanceData m_instanceData[]; }; // 
+layout(binding = 13, set = 0) buffer data13 { Light m_lights[]; }; // 
+layout(binding = 14, set = 0) buffer data14 { BVHNodePair m_nodePairsBLAS[]; }; // 
+layout(binding = 15, set = 0) buffer data15 { BVHNode m_nodesTLAS[]; }; // 
+layout(binding = 16, set = 0) buffer data16 { uint m_packedXY[]; }; // 
+layout(binding = 17, set = 0) buffer dataUBO { SparseDR_glsl_UBO_Data ubo; };
+
+float eval_dist_trilinear(const float values[8], vec3 dp) ;
+float Intersect(uint ray_flags, const vec3 ray_dir, inout float values[8], float d, float qNear, float qFar, vec3 start_q, bool find_missed_hit, inout RayDiffPayload relax_pt) ;
+CRT_HitDR RayQuery_NearestHitWithGrad(uint ray_flags, vec4 posAndNear, vec4 dirAndFar, inout RayDiffPayload relax_pt) ;
+vec3 eval_dist_trilinear_diff(const float values[8], vec3 dp) ;
+void BVH2TraverseF32WithGrad(uint ray_flags, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, bool stopOnFirstHit, inout RayDiffPayload relax_pt, inout CRT_HitDR pHit) ;
+void OctreeBrickIntersectWithGrad(uint type, uint ray_flags, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, uint bvhNodeId, uint a_count, inout RayDiffPayload relax_pt, inout CRT_HitDR pHit) ;
+void dIntersect_dValues(uint ray_flags, const vec3 ray_dir, inout float values[8], float d, float qNear, float qFar, vec3 start_q, inout float out_dValues[8]) ;
+vec2 TransformWorldToScreenSpace(vec4 pos) ;
+vec4 LossGrad(uint loss_function, vec4 color, vec4 ref_color) ;
+vec4 CalculateColor(in CRT_HitDR hit) ;
+
+
+float eval_dist_trilinear(const float values[8], vec3 dp) {
+  return (1-dp.x)*(1-dp.y)*(1-dp.z)*values[0] + 
+         (1-dp.x)*(1-dp.y)*(  dp.z)*values[1] + 
+         (1-dp.x)*(  dp.y)*(1-dp.z)*values[2] + 
+         (1-dp.x)*(  dp.y)*(  dp.z)*values[3] + 
+         (  dp.x)*(1-dp.y)*(1-dp.z)*values[4] + 
+         (  dp.x)*(1-dp.y)*(  dp.z)*values[5] + 
+         (  dp.x)*(  dp.y)*(1-dp.z)*values[6] + 
+         (  dp.x)*(  dp.y)*(  dp.z)*values[7];
+}
+
+float Intersect(uint ray_flags, const vec3 ray_dir, inout float values[8], float d, float qNear, float qFar, vec3 start_q, bool find_missed_hit, inout RayDiffPayload relax_pt) {
+  const float EPS = 1e-6f, SDF_EPS = 1e-7f;
+  float d_inv = 1.0f / d;
+  float t = qNear;
+  bool hit = false;
+  uint iter = 0;
+
+  if(find_missed_hit)
+  {
+    relax_pt.missed_hit_candidate.sdf = 1000.f;
+  }
+
+  float start_dist = eval_dist_trilinear(values, start_q + t * ray_dir);
+  if (start_dist <= SDF_EPS || ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_BBOX)
+  {
+    hit = true;
+  }
+  else if (ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ST)
+  {
+    const uint ST_max_iters = 256;
+    float dist = start_dist;
+    vec3 pp0 = start_q + t * ray_dir;
+
+    // Borders for bisection and SDF min point
+    vec2 t_dsdf_l = vec2((qFar + 2),0.f), t_dsdf_r = vec2((qFar + 1),0.f), t_sdf_res = vec2((qFar + 1),find_missed_hit ? relax_pt.missed_hit.sdf : 0.0f);
+
+    // SDF values in t0, tFar
+    const float t0 = 0.f;
+    vec2 sdf_dsdf_near = vec2(eval_dist_trilinear(values, start_q + t0 * ray_dir),dot(ray_dir, eval_dist_trilinear_diff(values, start_q + t0 * ray_dir)));
+    vec2 sdf_dsdf_far = vec2(eval_dist_trilinear(values, start_q + qFar * ray_dir),dot(ray_dir, eval_dist_trilinear_diff(values, start_q + qFar * ray_dir)));
+
+    // Checking if nearest ray point in voxel has (SDF' <= 0), set left border if true
+    if (sdf_dsdf_near.y <= 0.f)
+      t_dsdf_l = vec2(0.f,sdf_dsdf_near.y);
+
+    while (t < qFar && dist > SDF_EPS && iter < ST_max_iters)
+    {
+      t += dist * d_inv;
+      dist = eval_dist_trilinear(values, start_q + t * ray_dir);
+      vec3 pp = start_q + t * ray_dir;
+      iter++;
+
+#ifdef DEBUG_PAYLOAD_STORE_SDF
+        // Write minimal SDF value along the ray (found by ST)
+
+        // if (relax_pt.empty())
+        //   relax_pt.push_back(dist);
+        // relax_pt->sdf_i[0] = std::min(relax_pt->sdf_i[0], dist);
+#endif
+
+      if (find_missed_hit && (ray_flags & DR_RAY_FLAG_BORDER) != 0)
+      {
+        // Looking for SDF min
+
+        vec2 t_dsdf_curr = vec2(t,dot(ray_dir, eval_dist_trilinear_diff(values, start_q + t * ray_dir)));
+
+        if (t_dsdf_curr.y <= 0.f)
+        {
+          t_dsdf_l = t_dsdf_curr;
+
+          // If this is the last ST iteration for the voxel, current point has (SDF' <= 0)
+          // and furthest ray point in voxel has (SDF' > 0), set ("current" var, and then) right border
+          if ((t >= qFar || dist <= SDF_EPS || iter >= ST_max_iters) && sdf_dsdf_far.y > 0.f)
+            t_dsdf_curr = vec2(qFar,sdf_dsdf_far.y);
+        }
+        if (t_dsdf_curr.y > 0.f)
+        {
+          t_dsdf_r = t_dsdf_curr;
+
+          if (t_dsdf_l.x < t_dsdf_r.x)
+          {
+            // Got both borders, start bisection
+            const int bisec_num_iters = 12;
+            for (int i = 0; i < bisec_num_iters; ++i)
+            {
+              t_dsdf_curr.x = (t_dsdf_l.x + t_dsdf_r.x) / 2;
+              t_dsdf_curr.y = dot(ray_dir, eval_dist_trilinear_diff(values, start_q + t_dsdf_curr.x * ray_dir));
+              if (t_dsdf_curr.y <= 0.f)
+                t_dsdf_l = t_dsdf_curr;
+              else
+                t_dsdf_r = t_dsdf_curr;
+            }
+            // Update resulting point if new sdf is lesser
+            vec2 t_sdf_curr;
+            t_sdf_curr.x = abs(t_dsdf_l.y) < abs(t_dsdf_r.y) ? t_dsdf_l.x : t_dsdf_r.x;
+            t_sdf_curr.y = eval_dist_trilinear(values, start_q + t_sdf_curr.x * ray_dir);
+
+            if (t_sdf_curr.x >= 0.f && t_sdf_curr.x <= qFar && t_sdf_curr.y > 0.f && t_sdf_curr.y < t_sdf_res.y)
+            {
+              t_sdf_res = t_sdf_curr;
+            }
+            // Bisection END, we're in (SDF' > 0) part, clear borders
+            t_dsdf_l = vec2((qFar + 2) * d_inv,0.f);
+            t_dsdf_r = vec2((qFar + 1) * d_inv,0.f);
+          }
+        }
+      }
+    }
+    hit = (dist <= SDF_EPS);
+
+    if (find_missed_hit && (ray_flags & DR_RAY_FLAG_BORDER) != 0)
+    {
+      if (relax_pt.missed_hit.check_vox_border == 1)
+      {
+        if (sdf_dsdf_near.y >= 0)
+        {
+          if (sdf_dsdf_near.x > t0 && sdf_dsdf_near.x < relax_pt.missed_hit.sdf) // Found better relaxation point
+          {
+            relax_pt.missed_hit.t = t0;
+            relax_pt.missed_hit.sdf = sdf_dsdf_near.x;
+          }
+        }
+        relax_pt.missed_hit.check_vox_border = 0;
+      }
+      if (sdf_dsdf_far.x > 0.f && sdf_dsdf_far.y <= 0.f)
+        relax_pt.missed_hit.check_vox_border = 1;
+
+#ifdef DEBUG_PAYLOAD_STORE_SDF
+      for (int t_i = 0; t_i <= 10; ++t_i)
+      {
+        float t_br = float(t_i) / 10.f * qFar;
+        relax_pt.push_back(eval_dist_trilinear(values, start_q + t_br * ray_dir));
+      }
+#endif
+
+      if (t_sdf_res.x >= t0 && t_sdf_res.x <= qFar && t_sdf_res.y > 0.f && t_sdf_res.y < relax_pt.missed_hit.sdf) // Found relaxation point
+      {
+        relax_pt.missed_hit.t = t_sdf_res.x;
+        relax_pt.missed_hit.sdf = t_sdf_res.y;
+      }
+    }
+  }
+  else //if (m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ANALYTIC ||
+      //    m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_NEWTON ||
+      //    m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_IT)
+  {
+    //finding exact intersection between surface sdf(x,y,z) = 0 and ray
+    // based on paper "Ray Tracing of Signed Distance Function Grids, 
+    // Journal of Computer Graphics Techniques (JCGT), vol. 11, no. 3, 94-113, 2022"
+    // http://jcgt.org/published/0011/03/06/
+
+    // define values and constants as proposed in paper
+    float s000 = values[0]*d_inv;
+    float s001 = values[1]*d_inv;
+    float s010 = values[2]*d_inv;
+    float s011 = values[3]*d_inv;
+    float s100 = values[4]*d_inv;
+    float s101 = values[5]*d_inv;
+    float s110 = values[6]*d_inv;
+    float s111 = values[7]*d_inv;
+
+    float a = s101-s001;
+
+    float k0 = s000;
+    float k1 = s100-s000;
+    float k2 = s010-s000;
+    float k3 = s110-s010-k1;
+    float k4 = k0-s001;
+    float k5 = k1-a;
+    float k6 = k2-(s011-s001);
+    float k7 = k3-(s111-s011-a);
+
+    vec3 o = start_q;
+    vec3 d3 = ray_dir;
+
+    float m0 = o.x*o.y;
+    float m1 = d3.x*d3.y;
+    float m2 = o.x*d3.y + o.y*d3.x;
+    float m3 = k5*o.z - k1;
+    float m4 = k6*o.z - k2;
+    float m5 = k7*o.z - k3;
+
+    float c0 = (k4*o.z - k0) + o.x*m3 + o.y*m4 + m0*m5;
+    float c1 = d3.x*m3 + d3.y*m4 + m2*m5 + d3.z*(k4 + k5*o.x + k6*o.y + k7*m0);
+    float c2 = m1*m5 + d3.z*(k5*d3.x + k6*d3.y + k7*m2);
+    float c3 = k7*m1*d3.z;
+
+    // the surface is defined by equation c3*t^3 + c2*t^2 + c1*t + c0 = 0;
+    // solve this equation analytically or numerically using the Newton's method
+    // see "Numerical Recipes - The Art of Scientific Computing - 3rd Edition" for details
+
+    if (ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ANALYTIC)
+    {
+      uint type = 0;
+      float x1 = 1000;
+      float x2 = 1000;
+      float x3 = 1000;
+      float a = c2/c3;
+      float b = c1/c3;
+      float c = c0/c3;
+      if (abs(c3) > 1e-4)
+      {
+        type = 3;
+        //it is a cubic equation, transform it to x^3 + a*x^2 + b*x + c = 0
+        //use Vieta method to obtain 3 or 1 real roots  
+
+        float Q = (a*a - 3*b)/9;
+        float R = (2*a*a*a - 9*a*b + 27*c)/54;
+        float Q3 = Q*Q*Q;
+
+        if (R*R < Q3) //equation has three real roots
+        {
+          float theta = acos(R/sqrt(Q3));
+          Q = -2 * sqrt(Q);
+          a /= 3;
+          x1 = Q*cos(theta/3) - a;
+          x2 = Q*cos((theta+2*M_PI)/3) - a;
+          x3 = Q*cos((theta-2*M_PI)/3) - a;
+        }
+        else //equation has only one real root
+        {
+          float A = -sign(R)*pow(abs(R) + sqrt(R*R - Q3), 1.0f/3.0f);
+          float B = Q/A;
+          if (isinf(B)) {A = 0; B = 0;}
+          x1 = A+B - a/3;
+        }
+      }
+      else
+      {
+        type = 2;
+        //it is a quadratic equation a*x^2 + b*x + c = 0
+        a = c2;
+        b = c1;
+        c = c0;
+
+        float D = b*b - 4*a*c;
+        if (D > 0)
+        {
+          float q = -0.5f*(b + sign(b)*sqrt(D));
+          x1 = q/a;
+          x2 = c/q;
+          if (isinf(x1)) x1 = 1000;
+          if (isinf(x2)) x2 = 1000;
+        }
+
+        if (x1 == 1000 && x2 == 1000) // linear
+        {
+          type = 1;
+          x1 = -c0/c1;
+          if (isinf(x1)) x1 = 1000;
+        }
+      }
+
+      x1 = x1 < 0 ? 1000 : x1;
+      x2 = x2 < 0 ? 1000 : x2;
+      x3 = x3 < 0 ? 1000 : x3;
+
+      t = min(x1, min(x2, x3));
+      hit = (t >= 0 && t <= qFar);
+
+
+      if (find_missed_hit && (ray_flags & DR_RAY_FLAG_BORDER) != 0)
+      {
+        float a = 3*c3;
+        float b = 2*c2;
+        float c = c1;
+
+        float t0 = 0;
+        float t1 = qFar;
+        float t2 = qFar;
+        float t3 = qFar;
+
+        float D = b*b - 4*a*c;
+        if (D >= 0)
+        {
+          float q = -0.5f*(b + sign(b)*sqrt(D));
+          t1 = abs(a) > EPS ? q/a : t0;
+          t2 = abs(q) > EPS ? c/q : qFar;
+
+          float tmp = min(t1, t2);
+          t2 = max(t1, t2);
+          t1 = tmp;
+
+          t1 = clamp(t1, t0, t3);
+          t2 = clamp(t2, t0, t3);
+        }
+        
+        //calculate sign of initial polynom at each critical point
+        //sdf0 - sdf3 are inversed sdf values
+        float sdf0 = c0;
+        float sdf1 = (c0 + t1*(c1 + t1*(c2 + t1*c3)));
+        float sdf2 = (c0 + t2*(c1 + t2*(c2 + t2*c3)));
+        float sdf3 = (c0 + t3*(c1 + t3*(c2 + t3*c3)));
+        // Looking for SDF min
+        float t_min = qFar + EPS;
+        if (abs(a) > EPS)
+        {
+          // first or second root of (3*c3)*t^2 + (2*c2)*t + c1 = 0  (if x1 != x2)
+          float root1 = -0.5f*(b + sqrt(D)) / a,
+                root2 = -0.5f*(b - sqrt(D)) / a;
+
+          // t_min = sign(a) > 0 ? std::min(root1, root2) : std::max(root1, root2);
+          t_min = (sign(a) > 0) == (root1 < root2) ? root1 : root2;
+        }
+        else if (b < -EPS)
+        {
+          // root of b*x + c = 0
+          t_min = -c / b;
+        }
+
+        float sdf_min = (c0 + t_min*(c1 + t_min*(c2 + t_min*c3)));
+
+        if (relax_pt.missed_hit.check_vox_border == 1)
+        {
+          if (c1 <= 0) // c1 == SDF'(0)
+          {
+            if (sdf0 < 0.f && -sdf0*d < relax_pt.missed_hit.sdf) // Found relaxation point
+            {
+              relax_pt.missed_hit.t = t0;
+              relax_pt.missed_hit.sdf = -sdf0*d;
+            }
+          }
+          relax_pt.missed_hit.check_vox_border = 0;
+        }
+
+#ifdef DEBUG_PAYLOAD_STORE_SDF
+        for (int t_i = 0; t_i <= 10; ++t_i)
+        {
+          float t_br = float(t_i) / 10.f * qFar;
+          relax_pt.push_back(-d*(c0 + t_br*(c1 + t_br*(c2 + t_br*c3))));
+        }
+#endif
+
+        if (t_min >= 0 && t_min <= qFar && sdf_min < 0.f && -sdf_min*d < relax_pt.missed_hit.sdf) // Found relaxation point
+        {
+          relax_pt.missed_hit.t = t_min;
+          relax_pt.missed_hit.sdf = -sdf_min*d;
+        }
+        if (sdf3 < 0.f && -sdf3*d < relax_pt.missed_hit.sdf && (c1 + qFar*(2*c2 + qFar*3*c3)) >= 0.f) // sdf3 is SDF(qFar)
+        {
+          relax_pt.missed_hit.check_vox_border = 1;
+          relax_pt.missed_hit_candidate.t = qFar;
+          relax_pt.missed_hit_candidate.sdf = -sdf3*d;
+
+        }
+      }
+    }
+    else if (ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_NEWTON)
+    {
+      // our polynom is c3*t^3 + c2*t^2 + c1*t + c0 = 0;
+      // it's derivative is  3*c3*t^2 + 2*c2*t + c1 = 0; 
+      // find where it equals 0 to determine interval where the root is located
+      // by solving a quadratic equation a*x^2 + b*x + c = 0
+      float a = 3*c3;
+      float b = 2*c2;
+      float c = c1;
+
+      float t0 = 0;
+      float t1 = qFar;
+      float t2 = qFar;
+      float t3 = qFar;
+
+      float D = b*b - 4*a*c;
+      if (D >= 0)
+      {
+        float q = -0.5f*(b + sign(b)*sqrt(D));
+        t1 = abs(a) > EPS ? q/a : t0;
+        t2 = abs(q) > EPS ? c/q : qFar;
+
+        float tmp = min(t1, t2);
+        t2 = max(t1, t2);
+        t1 = tmp;
+
+        t1 = clamp(t1, t0, t3);
+        t2 = clamp(t2, t0, t3);
+      }
+      
+      //calculate sign of initial polynom at each critical point
+      //sdf0 - sdf3 are inversed sdf values
+      float sdf0 = c0;
+      float sdf1 = (c0 + t1*(c1 + t1*(c2 + t1*c3)));
+      float sdf2 = (c0 + t2*(c1 + t2*(c2 + t2*c3)));
+      float sdf3 = (c0 + t3*(c1 + t3*(c2 + t3*c3)));
+      bool s0 = sdf0 > 0;
+      bool s1 = sdf1 > 0;
+      bool s2 = sdf2 > 0;
+      bool s3 = sdf3 > 0;
+
+      //determine the range to apply Newton's method
+      float nwt_min = t0;
+      float nwt_max = t0;
+      if (int(s0) != int(s1))
+      {
+        nwt_min = t0;
+        nwt_max = t1;
+      }
+      else if (int(s1) != int(s2))
+      {
+        nwt_min = t1;
+        nwt_max = t2;
+      }
+      else if (int(s2) != int(s3))
+      {
+        nwt_min = t2;
+        nwt_max = t3;
+      }
+
+      float rtn = -100;
+
+      if (nwt_min < nwt_max)
+      {
+        //perform Newton's method
+        const uint max_iters = 10;
+        uint iter = 0;
+        rtn = 0.5f*(nwt_min + nwt_max);
+        float f = 1000;
+        while (iter < max_iters && abs(f) >= SDF_EPS)
+        {
+          f = c0 + rtn*(c1 + rtn*(c2 + rtn*c3));
+          float df = c1 + rtn*(2*c2 + rtn*3*c3);
+          float dx = f/(df + sign(df)*1e-9f);
+          rtn -= dx;
+          iter++;
+        }
+        t = rtn;
+        hit = (t >= 0 && t <= qFar && abs(f) < SDF_EPS);
+      }
+      else
+      {
+        //no hit
+        hit = false;
+      }
+
+      if (find_missed_hit && (ray_flags & DR_RAY_FLAG_BORDER) != 0)
+      {
+        // Looking for SDF min
+        float t_min = qFar + EPS;
+        if (abs(a) > EPS)
+        {
+          // first or second root of (3*c3)*t^2 + (2*c2)*t + c1 = 0  (if x1 != x2)
+          float root1 = -0.5f*(b + sqrt(D)) / a,
+                root2 = -0.5f*(b - sqrt(D)) / a;
+
+          // t_min = sign(a) > 0 ? std::min(root1, root2) : std::max(root1, root2);
+          t_min = (sign(a) > 0) == (root1 < root2) ? root1 : root2;
+        }
+        else if (b < -EPS)
+        {
+          // root of b*x + c = 0
+          t_min = -c / b;
+        }
+
+        float sdf_min = (c0 + t_min*(c1 + t_min*(c2 + t_min*c3)));
+
+        if (relax_pt.missed_hit.check_vox_border == 1)
+        {
+          if (c1 <= 0) // c1 == SDF'(0)
+          {
+            if (sdf0 < 0.f && -sdf0*d < relax_pt.missed_hit.sdf) // Found relaxation point
+            {
+              relax_pt.missed_hit.t = t0;
+              relax_pt.missed_hit.sdf = -sdf0*d;
+            }
+          }
+          relax_pt.missed_hit.check_vox_border = 0;
+        }
+
+#ifdef DEBUG_PAYLOAD_STORE_SDF
+        for (int t_i = 0; t_i <= 10; ++t_i)
+        {
+          float t_br = float(t_i) / 10.f * qFar;
+          relax_pt.push_back(-d*(c0 + t_br*(c1 + t_br*(c2 + t_br*c3))));
+        }
+#endif
+
+        if (t_min >= 0 && t_min <= qFar && sdf_min < 0.f && -sdf_min*d < relax_pt.missed_hit.sdf) // Found relaxation point
+        {
+          relax_pt.missed_hit.t = t_min;
+          relax_pt.missed_hit.sdf = -sdf_min*d;
+        }
+        if (sdf3 < 0.f && -sdf3*d < relax_pt.missed_hit.sdf && (c1 + qFar*(2*c2 + qFar*3*c3)) >= 0.f) // sdf3 is SDF(qFar)
+        {
+          relax_pt.missed_hit.check_vox_border = 1;
+          relax_pt.missed_hit_candidate.t = qFar;
+          relax_pt.missed_hit_candidate.sdf = -sdf3*d;
+
+        }
+      }
+    }
+    else //if (m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_IT)
+    {
+      const uint IT_max_iters = 256;
+      const float k = 2;
+
+      float e = 0.1f*qFar;
+      float t_max = abs(c3) < EPS ? 1e6f : -c2/(3*c3);
+      float df_max = 3*c3*t_max*t_max + 2*c2*t_max + c1;
+
+      float dist = start_dist;
+      vec3 pp = start_q + t * ray_dir;
+
+      while (t < qFar && dist > SDF_EPS && iter < IT_max_iters)
+      {
+        float df_1 = 3*c3*t*t + 2*c2*t + c1;
+        float df_2 = 3*c3*(t+e)*(t+e) + 2*c2*(t+e) + c1;
+        float L = (t_max > t && t_max < t + e) ? max(df_max, max(df_1, df_2)) : max(df_1, df_2);
+        L = max(L, EPS);
+        float s = min((dist*d_inv)/L, e);
+        t += s;
+        e = k*s;
+        dist = eval_dist_trilinear(values, start_q + t * ray_dir);
+        pp = start_q + t * ray_dir;
+        iter++;
+      }
+      hit = (dist <= SDF_EPS);
+    
+    }
+  }
+
+  return hit ? t : qFar + EPS;
+}
+
+CRT_HitDR RayQuery_NearestHitWithGrad(uint ray_flags, vec4 posAndNear, vec4 dirAndFar, inout RayDiffPayload relax_pt) {
+  bool stopOnFirstHit = (dirAndFar.w <= 0.0f);
+  if(stopOnFirstHit)
+    dirAndFar.w *= -1.0f;
+  stopOnFirstHit = true;
+  const vec3 rayDirInv = SafeInverse(dirAndFar.xyz);
+
+  CRT_HitDR hit;
+  hit.t      = dirAndFar.w;
+  hit.primId = uint32_t(-1);
+  hit.instId = uint32_t(-1);
+  hit.geomId = uint32_t(-1);
+  hit.color  = vec3(0.0f,0.0,0.0f);
+  hit.sdf    = 1000.0f;
+  hit.normal = vec3(1.0f,0.0f,0.0f);
+  hit.check_vox_border = 0;
+
+  relax_pt.missed_hit = hit;
+  relax_pt.missed_hit.check_vox_border  = 1;
+  relax_pt.missed_hit_candidate = relax_pt.missed_hit;
+
+  for (int i=0;i<8;i++)
+  {
+    relax_pt.missed_indices[i] = INVALID_INDEX;
+    relax_pt.missed_dSDF_dtheta[i] = 0.0f;
+  }
+
+  for (int i=0;uint(i)<MAX_PD_COUNT_COLOR;i++)
+  {
+    relax_pt.dDiffuse_dSc[i].index = INVALID_INDEX;
+    relax_pt.dDiffuse_dSc[i].value = 0.0f;
+  }
+  
+  for (int i=0;uint(i)<MAX_PD_COUNT_DIST;i++)
+  {
+    relax_pt.dDiffuseNormal_dSd[i].index = INVALID_INDEX;
+    relax_pt.dDiffuseNormal_dSd[i].dDiffuse = vec3(0.0f,0.0f,0.0f);
+    relax_pt.dDiffuseNormal_dSd[i].dNorm    = vec3(0.0f,0.0f,0.0f);
+    relax_pt.dDiffuseNormal_dSd[i].dDist    = 0.0f;
+  }
+
+  {
+    uint nodeIdx = 0;
+    do
+    {
+      uint travFlags = 0;
+      uint leftOffset = 0;
+      do
+      {
+        const BVHNode currNode = m_nodesTLAS[nodeIdx];
+        const vec2 boxHit = RayBoxIntersection2(posAndNear.xyz, rayDirInv, currNode.boxMin, currNode.boxMax);
+        const bool intersects = (boxHit.x <= boxHit.y) && (boxHit.y > posAndNear.w) && (boxHit.x < hit.t); // (tmin <= tmax) && (tmax > 0.f) && (tmin < curr_t)
+
+        travFlags  = (currNode.leftOffset & LEAF_BIT) | uint32_t(intersects); // travFlags  = (((currNode.leftOffset & LEAF_BIT) == 0) ? 0 : LEAF_BIT) | (intersects ? 1 : 0);
+        leftOffset = currNode.leftOffset;
+        nodeIdx    = isLeafOrNotIntersect(travFlags) ? currNode.escapeIndex : leftOffset;
+
+      } while (notLeafAndIntersect(travFlags) && nodeIdx != 0 && nodeIdx < 0xFFFFFFFE); 
+      
+      if(isLeafAndIntersect(travFlags)) 
+      {
+        const uint instId = EXTRACT_START(leftOffset);
+        const uint geomId = m_instanceData[instId].geomId;
+    
+        // transform ray with matrix to local space
+        //
+        const vec3 ray_pos = matmul4x3(m_instanceData[instId].transformInv, posAndNear.xyz);
+        const vec3 ray_dir = matmul3x3(m_instanceData[instId].transformInv, dirAndFar.xyz); // DON'T NORMALIZE IT !!!! When we transform to local space of node, ray_dir must be unnormalized!!!
+    
+        BVH2TraverseF32WithGrad(ray_flags, ray_pos, ray_dir, posAndNear.w, instId, geomId, stopOnFirstHit, relax_pt, hit);
+      }
+    } while (nodeIdx < 0xFFFFFFFE && !(stopOnFirstHit && hit.primId != uint32_t(-1))); //
+  }
+  // Note: commented MESH part
+  // if(hit.geomId < uint32_t(-1) && ((hit.geomId >> SH_TYPE) == TYPE_MESH_TRIANGLE)) 
+  // {
+  //   const uint2 geomOffsets = m_geomData[hit.geomId & GEOM_ID_MASK].offset;
+  //   hit.primId = m_primIndices[geomOffsets.x/3 + hit.primId];
+  // }
+  
+  if (relax_pt.missed_hit_candidate.sdf < relax_pt.missed_hit.sdf)
+    relax_pt.missed_hit = relax_pt.missed_hit_candidate;
+
+  return hit;
+}
+
+vec3 eval_dist_trilinear_diff(const float values[8], vec3 dp) {
+  float ddist_dx = -(1-dp.y)*(1-dp.z)*values[0] + 
+                   -(1-dp.y)*(  dp.z)*values[1] + 
+                   -(  dp.y)*(1-dp.z)*values[2] + 
+                   -(  dp.y)*(  dp.z)*values[3] + 
+                    (1-dp.y)*(1-dp.z)*values[4] + 
+                    (1-dp.y)*(  dp.z)*values[5] + 
+                    (  dp.y)*(1-dp.z)*values[6] + 
+                    (  dp.y)*(  dp.z)*values[7];
+  
+  float ddist_dy = -(1-dp.x)*(1-dp.z)*values[0] + 
+                   -(1-dp.x)*(  dp.z)*values[1] + 
+                    (1-dp.x)*(1-dp.z)*values[2] + 
+                    (1-dp.x)*(  dp.z)*values[3] + 
+                   -(  dp.x)*(1-dp.z)*values[4] + 
+                   -(  dp.x)*(  dp.z)*values[5] + 
+                    (  dp.x)*(1-dp.z)*values[6] + 
+                    (  dp.x)*(  dp.z)*values[7];
+
+  float ddist_dz = -(1-dp.x)*(1-dp.y)*values[0] + 
+                    (1-dp.x)*(1-dp.y)*values[1] + 
+                   -(1-dp.x)*(  dp.y)*values[2] + 
+                    (1-dp.x)*(  dp.y)*values[3] + 
+                   -(  dp.x)*(1-dp.y)*values[4] + 
+                    (  dp.x)*(1-dp.y)*values[5] + 
+                   -(  dp.x)*(  dp.y)*values[6] + 
+                    (  dp.x)*(  dp.y)*values[7];
+
+  return vec3(ddist_dx,ddist_dy,ddist_dz);
+}
+
+void BVH2TraverseF32WithGrad(uint ray_flags, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, bool stopOnFirstHit, inout RayDiffPayload relax_pt, inout CRT_HitDR pHit) {
+  const uint bvhOffset = m_geomData[geomId].bvhOffset;
+
+  uint32_t stack[STACK_SIZE];
+  int top = 0;
+  uint leftNodeOffset = 0;
+
+  const vec3 rayDirInv = SafeInverse(ray_dir);
+  while (top >= 0 && !(stopOnFirstHit && pHit.primId != uint32_t(-1)))
+  {
+    while (top >= 0 && ((leftNodeOffset & LEAF_BIT) == 0))
+    {
+      const BVHNodePair fatNode = m_nodePairsBLAS[bvhOffset + leftNodeOffset];
+
+      const uint node0_leftOffset = fatNode.left.leftOffset;
+      const uint node1_leftOffset = fatNode.right.leftOffset;
+
+      const vec2 tm0 = RayBoxIntersection2(ray_pos, rayDirInv, fatNode.left.boxMin, fatNode.left.boxMax);
+      const vec2 tm1 = RayBoxIntersection2(ray_pos, rayDirInv, fatNode.right.boxMin, fatNode.right.boxMax);
+
+      const bool hitChild0 = (tm0.x <= tm0.y) && (tm0.y >= tNear) && (tm0.x <= pHit.t);
+      const bool hitChild1 = (tm1.x <= tm1.y) && (tm1.y >= tNear) && (tm1.x <= pHit.t);
+
+      // traversal decision
+      leftNodeOffset = hitChild0 ? node0_leftOffset : node1_leftOffset;
+
+      if (hitChild0 && hitChild1)
+      {
+        leftNodeOffset = (tm0.x <= tm1.x) ? node0_leftOffset : node1_leftOffset; // GPU style branch
+        stack[top]     = (tm0.x <= tm1.x) ? node1_leftOffset : node0_leftOffset; // GPU style branch
+        top++;
+      }
+
+      if (!hitChild0 && !hitChild1) // both miss, stack.pop()
+      {
+        top--;
+        leftNodeOffset = stack[max(top, 0)];
+      }
+
+    } // end while (searchingForLeaf)
+
+    // leaf node, intersect triangles
+    //
+    if (top >= 0 && leftNodeOffset != 0xFFFFFFFF)
+    {
+      const uint start = EXTRACT_START(leftNodeOffset);
+      const uint count = EXTRACT_COUNT(leftNodeOffset);
+      uint type = m_geomData[geomId].type;
+      const float SDF_BIAS = 0.1f;
+      const float tNearSdf = max(tNear, SDF_BIAS);
+      OctreeBrickIntersectWithGrad(type, ray_flags, ray_pos, ray_dir, tNearSdf, instId, geomId, start, count, relax_pt, pHit);
+    }
+
+    // continue BVH traversal
+    //
+    top--;
+    leftNodeOffset = stack[max(top, 0)];
+
+  } // end while (top >= 0)
+
+}
+
+void OctreeBrickIntersectWithGrad(uint type, uint ray_flags, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, uint bvhNodeId, uint a_count, inout RayDiffPayload relax_pt, inout CRT_HitDR pHit) {
+  float values[8];
+  uint nodeId,  primId;
+  float d, qNear, qFar;
+  vec2 fNearFar;
+  vec3 start_q;
+
+  qNear = 1.0f;
+
+  uint sdfId = m_geomData[geomId].offset.x;
+  primId = bvhNodeId; // id of bbox in BLAS
+  nodeId = primId + m_SdfSBSRoots[sdfId];
+  SdfSBSHeader header = m_SdfSBSHeaders[sdfId];
+  const uint v_size = header.brick_size + 2 * header.brick_pad + 1;
+  const bool do_norm_deriv = (ray_flags & DR_RAY_FLAG_DNORM_DPOS) != 0;
+  const bool is_border = (ray_flags & DR_RAY_FLAG_BORDER) != 0;
+  const bool do_comp_deriv = (ray_flags & (DR_RAY_FLAG_DDIFFUSE_DPOS | DR_RAY_FLAG_DNORM_DPOS | DR_RAY_FLAG_DDIST_DPOS)) != 0;
+
+  float px = m_SdfSBSNodes[nodeId].pos_xy >> 16;
+  float py = m_SdfSBSNodes[nodeId].pos_xy & 0x0000FFFF;
+  float pz = m_SdfSBSNodes[nodeId].pos_z_lod_size >> 16;
+  float sz = m_SdfSBSNodes[nodeId].pos_z_lod_size & 0x0000FFFF;
+  float sz_inv = 2.0f / sz;
+
+  d = 2.0f / (sz * float(header.brick_size));
+
+  vec3 brick_min_pos = vec3(-1,-1,-1) + sz_inv * vec3(px,py,pz);
+  vec3 brick_max_pos = brick_min_pos + sz_inv * vec3(1,1,1);
+
+  vec2 brick_fNearFar = RayBoxIntersection2(ray_pos, SafeInverse(ray_dir), brick_min_pos, brick_max_pos);
+  float old_t = pHit.t;
+  while (brick_fNearFar.x < brick_fNearFar.y && pHit.t == old_t)
+  {
+    vec3 hit_pos = ray_pos + brick_fNearFar.x * ray_dir;
+    vec3 local_pos = (hit_pos - brick_min_pos) * (0.5f * sz * float(header.brick_size));
+    vec3 voxelPos = floor(clamp(local_pos, 1e-6f, float(header.brick_size) - 1e-6f));
+
+    vec3 min_pos = brick_min_pos + d * voxelPos;
+    vec3 max_pos = min_pos + d * vec3(1,1,1);
+    
+    uint32_t  missed_indices_tmp[8];
+
+    float vmin = 1.0f;
+
+    // if (header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F ||
+    //     header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN)
+    {
+      uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+      for (int i = 0; i < 8; i++)
+      {
+        uvec3 vPos = uvec3(voxelPos) + uvec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+        uint vId = vPos.x * v_size * v_size + vPos.y * v_size + vPos.z;
+        missed_indices_tmp[i] = m_SdfSBSData[v_off + vId];
+        values[i] = m_SdfSBSDataF[m_SdfSBSData[v_off + vId]];
+        vmin = min(vmin, values[i]);
+      }
+    }
+
+    fNearFar = RayBoxIntersection2(ray_pos, SafeInverse(ray_dir), min_pos, max_pos);
+    bool analytic_skip = (ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_NEWTON || ubo.m_preset_dr.dr_sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ANALYTIC) && vmin > ubo.m_preset_dr.border_relax_eps;
+    if (tNear < fNearFar.x && !analytic_skip)
+    {
+      vec3 start_pos = ray_pos + fNearFar.x * ray_dir;
+      start_q = (start_pos - min_pos) * (0.5f * sz * float(header.brick_size));
+      qFar = (fNearFar.y - fNearFar.x) * (0.5f * sz * float(header.brick_size));
+
+      float prev_missed_hit_sdf = relax_pt.missed_hit.sdf;
+      float t = Intersect(ray_flags, ray_dir, values, d, 0.0f, qFar, start_q, true, relax_pt); //relax_pt.t is relative here
+      float tReal = fNearFar.x + d * t;
+      
+      if (is_border)
+      {
+        //we found better candidate for a closest missed hit along the ray
+        //we need to recalculate color, normal and derivatives in a new point
+        if (relax_pt.missed_hit.sdf < prev_missed_hit_sdf && relax_pt.missed_hit.t < t)
+        {
+          float missed_t = relax_pt.missed_hit.t;
+          relax_pt.missed_hit.t = fNearFar.x + d * relax_pt.missed_hit.t; //MultiRendrer expectes t as an absolute distance
+          vec3 q_ast = start_q + missed_t * ray_dir;
+          vec3 y_ast = ray_pos + (fNearFar.x + (d * missed_t)) * ray_dir;
+          vec3 dp_ast = (y_ast - brick_min_pos) * (0.5f * sz);
+          vec3 dSDF_dpos = eval_dist_trilinear_diff(values, q_ast)*(1/d); // grad
+
+          //eval_dist_trilinear_diff calculates normal by the values in given voxel
+          //however, the minimum point is often on the voxel's border and normal on the
+          //border is not the same, bu we should calculate the smoothed normal because
+          //we need exactly the geomentry normal, i.e. dSDF_dpos.
+          //and this multiplier is a small hack how estimate this value
+          vec3 border_normal_mult = vec3(abs(q_ast.x - 0.5f) > 0.5f - 1e-5f ? 0.0f : 1.0f,abs(q_ast.y - 0.5f) > 0.5f - 1e-5f ? 0.0f : 1.0f,abs(q_ast.z - 0.5f) > 0.5f - 1e-5f ? 0.0f : 1.0f);
+          dSDF_dpos *= border_normal_mult;
+          float dSDF_dpos_len = length(dSDF_dpos);
+          
+          if (dSDF_dpos_len > 1e-9f) 
+          { 
+            dSDF_dpos_len = 1.f / dSDF_dpos_len;
+            float dSDF_dvalues[8];
+            eval_dist_trilinear_d_dtheta(dSDF_dvalues, q_ast); // dSDF/dTheta
+            for (int i=0; i<8; ++i)
+            {
+              relax_pt.missed_dSDF_dtheta[i] = -dSDF_dvalues[i]*dSDF_dpos_len;
+            }
+
+            uint t_off = m_SdfSBSNodes[nodeId].data_offset + v_size * v_size * v_size;
+            vec3 colors[8];
+            for (int i = 0; i < 8; i++)
+              colors[i] = vec3(m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 0],m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 1],m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 2]);
+            
+            relax_pt.missed_hit.color = eval_color_trilinear(colors, dp_ast);
+            relax_pt.missed_hit.normal = dSDF_dpos * dSDF_dpos_len;
+
+            for (int i = 0; i < 8; i++)
+              relax_pt.missed_indices[i] = missed_indices_tmp[i];
+          }
+          // else: result is 0, ignore
+        }
+      }
+
+      if (t <= qFar && tReal < pHit.t)
+      {
+        //assume 1) header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F(_IN)
+        //       2) no instances
+
+        pHit.t = tReal;
+        pHit.primId = primId;
+        pHit.instId = instId;
+        pHit.geomId = geomId | (type << SH_TYPE);
+
+        //with normal smoothing normal can depend on up to 64 SDF values
+        //while actual intersection position depends only on 8 main values
+        //as they are stored in the same structure, we should find out where
+        //to store these main values
+        uint dvalues_offset = 0;
+        if (header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN)
+        {
+          vec3 p0 = start_q + t * ray_dir;
+          dvalues_offset += p0.x < 0.5f ? 4 : 0;
+          dvalues_offset += p0.y < 0.5f ? 2 : 0;
+          dvalues_offset += p0.z < 0.5f ? 1 : 0;
+          dvalues_offset *= 8;
+        }
+
+        //calculate dt_dvalues
+        float dt_dvalues[8];
+        for (int i=0;i<8;i++)
+          dt_dvalues[i] = 0;
+        if (do_comp_deriv)
+        {
+          dIntersect_dValues(ray_flags, ray_dir, values, d, 0.0f, qFar, start_q, dt_dvalues);
+          
+          uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+          for (int i = 0; i < 8; i++)
+          {
+            uvec3 vPos = uvec3(voxelPos) + uvec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+            uint vId = vPos.x * v_size * v_size + vPos.y * v_size + vPos.z;
+
+            relax_pt.dDiffuseNormal_dSd[dvalues_offset+i].index = m_SdfSBSData[v_off + vId];
+            relax_pt.dDiffuseNormal_dSd[dvalues_offset+i].dDist = d * dt_dvalues[i]; //d(tReal)/dS
+          }
+        }
+
+        //calculate hit normal and dNormal_dSd
+        vec3 p0 = start_q + t * ray_dir;
+        vec3 dSDF_dp0 = eval_dist_trilinear_diff(values, p0);
+        pHit.normal = normalize(dSDF_dp0);
+
+        //dNormal_dSd
+        if (do_norm_deriv)
+        {
+          mat3 dNormalize_dD = normalize_diff(dSDF_dp0);
+          float dD_d1[24];         eval_dist_trilinear_ddp_dvalues(values, p0, dD_d1);
+          mat3 dD_d2 = eval_dist_trilinear_ddp_ddp(values, p0);
+          vec3 t1 = dD_d2*ray_dir;
+
+          for (int i = 0; i < 8; i++) //dD_d1 = dD_d1 + (dD_d2 * ray_dir) * dt_dvalues
+          {
+            dD_d1[8*0 + i] += t1.x*dt_dvalues[i];
+            dD_d1[8*1 + i] += t1.y*dt_dvalues[i];
+            dD_d1[8*2 + i] += t1.z*dt_dvalues[i];
+          }
+
+          for (int i = 0; i < 8; i++)
+            relax_pt.dDiffuseNormal_dSd[dvalues_offset+i].dNorm = dNormalize_dD * vec3(dD_d1[8*0 + i],dD_d1[8*1 + i],dD_d1[8*2 + i]);
+        }
+
+        //calculate color, dDiffuse_dSc and dDiffuse_dSd
+        if (true)
+        {
+          //Diffuse 
+          vec3 pos = ray_pos + pHit.t * ray_dir;
+          vec3 dp = (pos - brick_min_pos) * (0.5f * sz);
+          uint t_off = m_SdfSBSNodes[nodeId].data_offset + v_size * v_size * v_size;
+          vec3 colors[8];
+          for (int i = 0; i < 8; i++)
+            colors[i] = vec3(m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 0],m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 1],m_SdfSBSDataF[m_SdfSBSData[t_off + uint(i)] + 2]);
+          pHit.color = eval_color_trilinear(colors, dp);
+
+          //dDiffuse_dSc
+          if ((ray_flags & DR_RAY_FLAG_DDIFFUSE_DCOLOR) != 0)
+          {
+            for (int i = 0; i < 8; i++)
+            {
+              vec3 q = vec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+              vec3 lq = q*dp + (1-q)*(1-dp); //linear interpolation quotients, as above
+              relax_pt.dDiffuse_dSc[i].index = m_SdfSBSData[t_off + uint(i)];
+              relax_pt.dDiffuse_dSc[i].value = lq.x*lq.y*lq.z;
+            }
+          }
+
+          //dDiffuse_dSd
+          //Diffuse = Lerp(colors, (ray_pos + t(values) * ray_dir - brick_min_pos) * (0.5f * sz))
+          //dDiffuse_dValues = dLerp_d1[3x3] * 0.5f*sz*ray_dir[3x1] * dt_dvalues[1x8]
+          if ((ray_flags & DR_RAY_FLAG_DDIFFUSE_DPOS) != 0)
+          {
+            mat3 dLerp_d1 = eval_color_trilinear_ddp(colors, dp);
+            for (int i = 0; i < 8; i++)
+            {
+              relax_pt.dDiffuseNormal_dSd[dvalues_offset+i].dDiffuse = dLerp_d1 * (0.5f*sz*dt_dvalues[i] * ray_dir);
+            }
+          }
+        }
+        break;
+      }
+    }
+
+    brick_fNearFar.x += max(0.0f, fNearFar.y - brick_fNearFar.x) + 1e-6f;
+  }
+}
+
+void dIntersect_dValues(uint ray_flags, const vec3 ray_dir, inout float values[8], float d, float qNear, float qFar, vec3 start_q, inout float out_dValues[8]) {
+  //use finite differences to calculate dValues
+  float delta = 0.001f;
+  RayDiffPayload relax_pt;
+
+  for (int i = 0; i < 8; i++)
+  {
+    values[i] += delta;
+    float d1 = Intersect(ray_flags, ray_dir, values, d, qNear, qFar, start_q, false, relax_pt);
+    values[i] -= 2 * delta;
+    float d2 = Intersect(ray_flags, ray_dir, values, d, qNear, qFar, start_q, false, relax_pt);
+    values[i] += delta;
+    out_dValues[i] = (d1 - d2) / (2 * delta);
+  }
+}
+
+vec2 TransformWorldToScreenSpace(vec4 pos) {
+  vec4 res = ubo.m_proj*ubo.m_worldView*pos;
+  res = 0.5f*(res/res.w + 1.0f);
+  return vec2(res.x,1.0 - res.y);
+}
+
+vec4 LossGrad(uint loss_function, vec4 color, vec4 ref_color) {
+  switch (loss_function)
+  {
+    case DR_LOSS_FUNCTION_MSE:
+    {
+      vec4 diff = color - ref_color;
+      return 2.0f * diff;
+    }
+    case DR_LOSS_FUNCTION_MAE:
+    {
+      vec4 diff = color - ref_color;
+      return sign(diff);
+    }
+    default: break;
+  }
+  return vec4(0,0,0,0);
+}
+
+vec4 CalculateColor(in CRT_HitDR hit) {
+  vec3 final_color = vec3(1,0,1);
+
+  switch (ubo.m_preset_dr.dr_render_mode)
+  {
+    case MULTI_RENDER_MODE_DIFFUSE:
+    {
+      final_color = hit.color;
+      break;
+    }
+    case MULTI_RENDER_MODE_LAMBERT:
+    {
+      final_color = vec3(0,0,0);
+      for (int i=0;i<ubo.m_lights_size;i++)
+      {
+        if (m_lights[i].type == LIGHT_TYPE_DIRECT)
+        {
+          float q = max(0.0f, dot(hit.normal, m_lights[i].space));
+          final_color += m_lights[i].color * hit.color * q;
+        }
+        else if (m_lights[i].type == LIGHT_TYPE_POINT)
+        {
+          // assert(false);
+        }
+        else
+          final_color += m_lights[i].color * hit.color;
+      }
+      break;
+    }
+    case MULTI_RENDER_MODE_MASK:
+    {
+      final_color = vec3(1,1,1);
+      break;
+    }
+    case MULTI_RENDER_MODE_LINEAR_DEPTH:
+    {
+      float d = absolute_to_linear_depth(hit.t);
+      final_color = vec3(d,d,d);
+      break;
+    }
+    case MULTI_RENDER_MODE_NORMAL:
+    {
+      final_color = hit.normal;
+      break;
+    }
+    default: break;
+  }
+
+  return vec4(final_color, 1.f);
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout( push_constant ) uniform kernelArgs
+{
+  uint iNumElementsX; 
+  uint iNumElementsY; 
+  uint iNumElementsZ; 
+  uint tFlagsMask;    
+} kgenArgs;
+
+///////////////////////////////////////////////////////////////// subkernels here
+CRT_HitDR kernel_RayTraceBorderDR(uint tidX, in vec4 rayPosAndNear, in vec4 rayDirAndFar, inout RayDiffPayload payload) 
+{
+  
+  return RayQuery_NearestHitWithGrad(DR_RAY_FLAG_BORDER, rayPosAndNear, rayDirAndFar, payload);
+  // WORKAROUNDS, NOICE
+  float a1 = ubo.m_proj[1][0];
+  float a2 = ubo.m_worldView[1][0];
+  uint a3 = m_lights[0].type;
+  m_borderPixels[0];
+
+}
+
+void kernel_InitEyeRay(uint tidX, vec2 d, inout vec4 rayPosAndNear, inout vec4 rayDirAndFar) 
+{
+  
+  const uint XY = m_packedXY[tidX];
+  const uint x = (XY & 0x0000FFFF);
+  const uint y = (XY & 0xFFFF0000) >> 16;
+  
+  vec3 rayDir = EyeRayDirNormalized((float(x)+d.x)/float(ubo.m_packedXY_width), (float(y)+d.y)/float(ubo.m_packedXY_height), ubo.m_projInv);
+  vec3 rayPos = vec3(0,0,0);
+
+  transform_ray3f(ubo.m_worldViewInv, 
+                  rayPos, rayDir);
+  
+  rayPosAndNear = vec4(rayPos, 0.0f);
+  rayDirAndFar  = vec4(rayDir, 1e9f);
+
+}
+
+///////////////////////////////////////////////////////////////// subkernels here
+
+void main()
+{
+  ///////////////////////////////////////////////////////////////// prolog
+  const uint tidX = uint(gl_GlobalInvocationID[0]); 
+  ///////////////////////////////////////////////////////////////// prolog
+  
+  const uint real_index = border_pixels[tidX];
+
+  if (real_index >= ubo.m_packedXY_size)
+    return;
+
+  const uint XY = m_packedXY[real_index];
+  const uint x = (XY & 0x0000FFFF);
+  const uint y = (XY & 0xFFFF0000) >> 16;
+
+  if (x >= ubo.m_width || y >= ubo.m_height)
+    return;
+
+  const uint border_spp = ubo.m_preset_dr.border_spp;
+  const uint spp_sqrt = uint32_t(sqrt(float(border_spp)));
+
+  for (int sample_id = 0; uint(sample_id) < border_spp; sample_id++)
+  {
+    vec2 d = raySampler(ubo.m_preset_dr.dr_ray_gen_mode, uint(sample_id), ubo.m_preset_dr.spp, spp_sqrt);
+    vec4 rayPosAndNear,  rayDirAndFar;
+    kernel_InitEyeRay(real_index, d, rayPosAndNear, rayDirAndFar);
+
+    RayDiffPayload payload;
+    CRT_HitDR hit = kernel_RayTraceBorderDR(tidX, rayPosAndNear, rayDirAndFar, payload);
+
+    if (payload.missed_hit.sdf < ubo.m_preset_dr.border_relax_eps) // if a ray has relaxed boundary point
+    {
+      const float border_spp_inv = 1.f / float(ubo.m_preset_dr.border_spp);
+      const float  relax_eps_inv = 1.f / ubo.m_preset_dr.border_relax_eps;
+      const float background_depth = 0.0f;
+
+      vec4 color_delta = vec4(0,0,0,0);
+      if (ubo.m_preset_dr.dr_input_type == DR_INPUT_TYPE_COLOR)
+      {
+        vec4 f_in = CalculateColor(payload.missed_hit);
+        vec4 f_out = hit.primId == 0xFFFFFFFF ? vec4(0.0f) : CalculateColor(hit);
+        color_delta = f_in - f_out;
+      }
+      else if (ubo.m_preset_dr.dr_input_type == DR_INPUT_TYPE_LINEAR_DEPTH)
+      {
+        float d_in = absolute_to_linear_depth(payload.missed_hit.t);
+        float d_out = hit.primId == 0xFFFFFFFF ? background_depth : absolute_to_linear_depth(hit.t);
+        color_delta = vec4(d_in - d_out);
+        color_delta.w = hit.primId == 0xFFFFFFFF ? 1.f : 0.f;
+      }
+
+      if (ubo.m_image_debug_size > 1)
+      {
+        uvec2 subpixel_offset = uvec2(d * float(ubo.m_preset_dr.debug_mega_image_pixel_size));
+        m_image_debug[(y * ubo.m_preset_dr.debug_mega_image_pixel_size + subpixel_offset.y) * (ubo.m_width * ubo.m_preset_dr.debug_mega_image_pixel_size) +
+                      (x * ubo.m_preset_dr.debug_mega_image_pixel_size + subpixel_offset.x)] += 1.f;
+      }
+
+      float border_dist = max(0.0f, payload.missed_hit.sdf);
+      vec3 y_star = rayPosAndNear.xyz + payload.missed_hit.t * rayDirAndFar.xyz;
+      vec3 x_star = y_star - border_dist * payload.missed_hit.normal;
+
+      vec2 x_star_2 = TransformWorldToScreenSpace(vec4(x_star, 1.0f));
+      vec2 y_star_2 = TransformWorldToScreenSpace(vec4(y_star, 1.0f));
+      uint x_pixel = uint((x_star_2.x * float(ubo.m_width)));
+      uint y_pixel = uint((x_star_2.y * float(ubo.m_height)));
+
+      vec4 dLoss_dColor = LossGrad(ubo.m_preset_dr.dr_loss_function, m_image_res[y_pixel * ubo.m_width + x_pixel], m_image_ref[y_pixel * ubo.m_width + x_pixel]);
+
+      for (int j = 0; j < 8; j++)
+      {
+        if (payload.missed_indices[j] == INVALID_INDEX)
+          continue;
+        float diff = border_spp_inv * relax_eps_inv * dot(dLoss_dColor, color_delta) * payload.missed_dSDF_dtheta[j];
+
+#ifdef SparseDR_QUANTIZE_GRAD
+          diff = clamp(diff, -107374.f, 107374.f) * 2e4f + sign(diff) * 0.5f;
+          InterlockedAdd(m_dLossTmp[payload.missed_indices[j]], GradBufferT(diff));
+#else
+          atomicAdd(m_dLossTmp[payload.missed_indices[j]], diff);
+#endif
+      }
+    }
+  }
+
+}
+

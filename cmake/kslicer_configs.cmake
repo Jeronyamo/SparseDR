@@ -3,20 +3,6 @@
 include(kslicer)
 
 #
-# VolumeRenderer
-#
-kslicer_add_config(
-    config/slicer/options_volume_comp.json
-)
-
-#
-# VoxelRenderer
-#
-kslicer_add_config(
-    config/slicer/options_voxel_comp.json
-)
-
-#
 # MultiRenderer
 #
 kslicer_add_config(
@@ -28,22 +14,9 @@ kslicer_add_config(
 )
 
 #
-# PostEffects::image_metrics
+# SparseDR
 #
 kslicer_add_config(
-    config/slicer/options_metrics.json
-)
-
-#
-# PostEffects::antialiaser
-#
-kslicer_add_config(
-    config/slicer/options_aa.json
-)
-
-#
-# PostEffects::denoiser
-#
-kslicer_add_config(
-    config/slicer/options_denoiser.json
+    config/slicer/options_dr.json
+    TMP_DIFF_RENDER_FIX
 )

@@ -1,0 +1,1509 @@
+#version 460
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+
+#include "common_glsl.h"
+
+struct GeomDataSdfBrickDR
+{
+  uint m_tag;
+  uint geomId;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer GeomDataSdfBrickDRBuffer
+{
+	GeomDataSdfBrickDR m_abstractObjectPtrs[];
+};
+
+struct AllBufferReferences
+{
+  GeomDataSdfBrickDRBuffer GeomDataSdfBrickDR_buffer;
+  uint dummy[2];
+};
+layout(binding = 0, set = 0) buffer data0 { vec4 out_color[]; }; // 
+layout(binding = 1, set = 0) buffer data1 { AllBufferReferences all_references; }; // 
+layout(binding = 2, set = 0) buffer data2 { uint m_SdfSBSData[]; }; // 
+layout(binding = 3, set = 0) buffer data3 { float m_SdfSBSDataF[]; }; // 
+layout(binding = 4, set = 0) buffer data4 { SdfSBSHeader m_SdfSBSHeaders[]; }; // 
+layout(binding = 5, set = 0) buffer data5 { SdfSBSNode m_SdfSBSNodes[]; }; // 
+layout(binding = 6, set = 0) buffer data6 { uint m_SdfSBSRoots[]; }; // 
+layout(binding = 7, set = 0) buffer data7 { uvec2 m_abstractObjectPtrs[]; }; // 
+layout(binding = 8, set = 0) buffer data8 { GeomData m_geomData[]; }; // 
+layout(binding = 9, set = 0) buffer data9 { uvec2 m_geomStartEnd[]; }; // 
+layout(binding = 10, set = 0) buffer data10 { InstanceData m_instanceData[]; }; // 
+layout(binding = 11, set = 0) buffer data11 { Light m_lights[]; }; // 
+layout(binding = 12, set = 0) buffer data12 { uvec2 m_matIdOffsets[]; }; // 
+layout(binding = 13, set = 0) buffer data13 { uint m_matIdbyPrimId[]; }; // 
+layout(binding = 14, set = 0) buffer data14 { MultiRendererMaterial m_materials[]; }; // 
+layout(binding = 15, set = 0) buffer data15 { BVHNodePair m_nodePairsBLAS[]; }; // 
+layout(binding = 16, set = 0) buffer data16 { BVHNode m_nodesTLAS[]; }; // 
+layout(binding = 17, set = 0) buffer data17 { uint m_packedXY[]; }; // 
+layout(binding = 18, set = 0) buffer data18 { uint m_primIdCount[]; }; // 
+layout(binding = 19, set = 0) uniform sampler2D m_textures[]; //
+layout(binding = 20, set = 0) buffer dataUBO { SparseDR_glsl_UBO_Data ubo; };
+
+vec2 encodeNormal(vec3 v) ;
+void intersectVoxelTrilinear(uint type, const vec3 ray_dir, uint instId, uint geomId, inout float values[8], uint nodeId, uint primId, float d, float qNear, float qFar, vec2 fNearFar, vec3 start_q, inout CRT_Hit pHit) ;
+float evalDistTrilinear(const float values[8], vec3 dp) ;
+bool needNormal() ;
+vec3 evalDistTrilinearGrad(const float values[8], vec3 dp) ;
+CRT_Hit getRayNearestHit(vec4 posAndNear, vec4 dirAndFar) ;
+void intersectBrick(uint type, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, uint bvhNodeId, uint a_count, inout CRT_Hit pHit) ;
+void intersectVoxelTricubic(uint type, const vec3 ray_dir, uint instId, uint geomId, inout float values[64], uint nodeId, uint primId, float d, float qNear, float qFar, vec2 fNearFar, vec3 start_q, inout CRT_Hit pHit) ;
+float loadDistTrilinear(uint nodeId, vec3 voxelPos, uint v_size, float sz_inv, in SdfSBSHeader header, inout float values[8]) ;
+vec3 rand3(uint x, uint y, uint iter) ;
+vec2 rand2(uint x, uint y, uint iter) ;
+float tricubicInterpolation(const float grid[64], const float dp[3]) ;
+float loadDistTricubic(uint nodeId, vec3 voxelPos, uint v_size, float sz_inv, in SdfSBSHeader header, inout float values[64]) ;
+void BVH2TraverseF32(const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, bool stopOnFirstHit, inout CRT_Hit pHit) ;
+vec4 decodeRGBA8(uint c) ;
+vec3 decodeNormal(vec2 e) ;
+
+// Virtual Functions of AbstractObjectDR:
+const uint TAG_NONE = 0;
+const uint TAG_SDF_BRICK = 4;
+
+
+uint EmptyGeomDataDR_Intersect_m_abstractObjectPtrs(uint selfId, vec4 rayPosAndNear, vec4 rayDirAndFar, CRT_LeafInfo info, inout CRT_Hit pHit  ) {
+    return TAG_NONE;
+  }
+uint GeomDataSdfBrickDR_Intersect_m_abstractObjectPtrs(uint selfId, vec4 rayPosAndNear, vec4 rayDirAndFar, CRT_LeafInfo info, inout CRT_Hit pHit  ) {
+    vec3 ray_pos = rayPosAndNear.xyz;
+    vec3 ray_dir = rayDirAndFar.xyz;
+    float tNear    = rayPosAndNear.w;
+    float tPrev    = pHit.t;
+    uint geometryId = all_references.GeomDataSdfBrickDR_buffer.m_abstractObjectPtrs[selfId].geomId;
+    uint globalAABBId = m_geomStartEnd[geometryId].x + info.aabbId;
+    uint start_count_packed = m_primIdCount[globalAABBId];
+    uint a_start = EXTRACT_START(start_count_packed);
+    uint a_count = EXTRACT_COUNT(start_count_packed);
+    uint type = m_geomData[geometryId].type;
+
+    intersectBrick(type,ray_pos,ray_dir,tNear,info.instId,geometryId,a_start,a_count,pHit);
+    return pHit.t >= tPrev  ? TAG_NONE : TAG_SDF_BRICK;
+  }
+
+uint AbstractObjectDR_Intersect_m_abstractObjectPtrs(uint selfId, vec4 rayPosAndNear, vec4 rayDirAndFar, CRT_LeafInfo info, inout CRT_Hit pHit  )  
+{
+  const uvec2 tableVal = m_abstractObjectPtrs[selfId];
+  const uint tag = tableVal.x;
+  selfId         = tableVal.y;
+  switch(tag) 
+  {
+    case TAG_SDF_BRICK: return GeomDataSdfBrickDR_Intersect_m_abstractObjectPtrs(selfId,rayPosAndNear,rayDirAndFar,info,pHit);
+    default: return EmptyGeomDataDR_Intersect_m_abstractObjectPtrs(selfId,rayPosAndNear,rayDirAndFar,info,pHit);
+  };
+}
+
+vec2 encodeNormal(vec3 v) {
+  vec2 p = vec2(v.x,v.y) * (1.0f / (abs(v.x) + abs(v.y) + abs(v.z)));
+  vec2 signNotZero = vec2((p.x >= 0.0f) ? +1.0f : -1.0f,(p.y >= 0.0f) ? +1.0f : -1.0f);
+  return (v.z <= 0.0f) ? ((1.0f - abs(vec2(p.y,p.x))) * signNotZero) : p;
+}
+
+void intersectVoxelTrilinear(uint type, const vec3 ray_dir, uint instId, uint geomId, inout float values[8], uint nodeId, uint primId, float d, float qNear, float qFar, vec2 fNearFar, vec3 start_q, inout CRT_Hit pHit) {
+  const float EPS = 1e-6f;
+  float d_inv = 1.0f / d;
+  float t = qNear;
+  bool hit = false;
+  uint iter = 0;
+
+  float start_dist = 10000;
+  float start_sign = 1;
+
+  start_dist = evalDistTrilinear(values, start_q + t * ray_dir);
+  /*If we want to represent thin surfaces, we should find rays that reach
+  //zero distance regardless of what thww sign of initial distance is.
+  //However, it can lead to visual artifacts and disabled by default
+  */
+  if (ubo.m_preset.representation_mode == REPRESENTATION_MODE_SURFACE)
+    start_sign = sign(start_dist);
+  start_dist *= start_sign;
+
+  if (start_dist <= EPS || ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_BBOX)
+  {
+    hit = true;
+  }
+  else if (ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ST)
+  {
+    const uint ST_max_iters = 256;
+    float dist = start_dist;
+    vec3 pp0 = start_q + t * ray_dir;
+
+    while (t < qFar && dist > EPS && iter < ST_max_iters)
+    {
+      t += dist * d_inv;
+
+      dist = start_sign*evalDistTrilinear(values, start_q + t * ray_dir);
+
+      vec3 pp = start_q + t * ray_dir;
+      iter++;
+    }
+    hit = (dist <= EPS);
+  }
+  else //if (m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ANALYTIC ||
+       //    m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_NEWTON ||
+       //    m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_IT)
+  {
+    //finding exact intersection between surface sdf(x,y,z) = 0 and ray
+    // based on paper "Ray Tracing of Signed Distance Function Grids,
+    // Journal of Computer Graphics Techniques (JCGT), vol. 11, no. 3, 94-113, 2022"
+    // http://jcgt.org/published/0011/03/06/
+
+    // define values and constants as proposed in paper
+    float s000 = values[0]*d_inv;
+    float s001 = values[1]*d_inv;
+    float s010 = values[2]*d_inv;
+    float s011 = values[3]*d_inv;
+    float s100 = values[4]*d_inv;
+    float s101 = values[5]*d_inv;
+    float s110 = values[6]*d_inv;
+    float s111 = values[7]*d_inv;
+
+    float a = s101-s001;
+
+    float k0 = s000;
+    float k1 = s100-s000;
+    float k2 = s010-s000;
+    float k3 = s110-s010-k1;
+    float k4 = k0-s001;
+    float k5 = k1-a;
+    float k6 = k2-(s011-s001);
+    float k7 = k3-(s111-s011-a);
+
+    vec3 o = start_q;
+    vec3 d3 = ray_dir;
+
+    float m0 = o.x*o.y;
+    float m1 = d3.x*d3.y;
+    float m2 = o.x*d3.y + o.y*d3.x;
+    float m3 = k5*o.z - k1;
+    float m4 = k6*o.z - k2;
+    float m5 = k7*o.z - k3;
+
+    float c0 = (k4*o.z - k0) + o.x*m3 + o.y*m4 + m0*m5;
+    float c1 = d3.x*m3 + d3.y*m4 + m2*m5 + d3.z*(k4 + k5*o.x + k6*o.y + k7*m0);
+    float c2 = m1*m5 + d3.z*(k5*d3.x + k6*d3.y + k7*m2);
+    float c3 = k7*m1*d3.z;
+
+    // the surface is defined by equation c3*t^3 + c2*t^2 + c1*t + c0 = 0;
+    // solve this equation analytically or numerically using the Newton's method
+    // see "Numerical Recipes - The Art of Scientific Computing - 3rd Edition" for details
+
+    if (ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ANALYTIC)
+    {
+      uint type = 0;
+      float x1 = 1000;
+      float x2 = 1000;
+      float x3 = 1000;
+      float a = c2/c3;
+      float b = c1/c3;
+      float c = c0/c3;
+      if (abs(c3) > 1e-4)
+      {
+        type = 3;
+        //it is a cubic equation, transform it to x^3 + a*x^2 + b*x + c = 0
+        //use Vieta method to obtain 3 or 1 real roots
+
+        float Q = (a*a - 3*b)/9;
+        float R = (2*a*a*a - 9*a*b + 27*c)/54;
+        float Q3 = Q*Q*Q;
+
+        if (R*R < Q3) //equation has three real roots
+        {
+          float theta = acos(R/sqrt(Q3));
+          Q = -2 * sqrt(Q);
+          a /= 3;
+          x1 = Q*cos(theta/3) - a;
+          x2 = Q*cos((theta+2*M_PI)/3) - a;
+          x3 = Q*cos((theta-2*M_PI)/3) - a;
+        }
+        else //equation has only one real root
+        {
+          float A = -sign(R)*pow(abs(R) + sqrt(R*R - Q3), 1.0f/3.0f);
+          float B = Q/A;
+          if (isinf(B)) {A = 0; B = 0;}
+          x1 = A+B - a/3;
+        }
+      }
+      else
+      {
+        type = 2;
+        //it is a quadratic equation a*x^2 + b*x + c = 0
+        a = c2;
+        b = c1;
+        c = c0;
+
+        float D = b*b - 4*a*c;
+        if (D > 0)
+        {
+          float q = -0.5f*(b + sign(b)*sqrt(D));
+          x1 = q/a;
+          x2 = c/q;
+          if (isinf(x1)) x1 = 1000;
+          if (isinf(x2)) x2 = 1000;
+        }
+
+        if (x1 == 1000 && x2 == 1000) // linear
+        {
+          type = 1;
+          x1 = -c0/c1;
+          if (isinf(x1)) x1 = 1000;
+        }
+      }
+
+      x1 = x1 < 0 ? 1000 : x1;
+      x2 = x2 < 0 ? 1000 : x2;
+      x3 = x3 < 0 ? 1000 : x3;
+
+      t = min(x1, min(x2, x3));
+      hit = (t >= 0 && t <= qFar);
+    }
+    else if (ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_NEWTON)
+    {
+      // our polynom is c3*t^3 + c2*t^2 + c1*t + c0 = 0;
+      // it's derivative is  3*c3*t^2 + 2*c2*t + c1 = 0;
+      // find where it equals 0 to determine interval where the root is located
+      // by solving a quadratic equation a*x^2 + b*x + c = 0
+      float a = 3*c3;
+      float b = 2*c2;
+      float c = c1;
+
+      float t0 = 0;
+      float t1 = qFar;
+      float t2 = qFar;
+      float t3 = qFar;
+
+      float D = b*b - 4*a*c;
+      if (D >= 0)
+      {
+        float q = -0.5f*(b + sign(b)*sqrt(D));
+        t1 = abs(a) > EPS ? q/a : t0;
+        t2 = abs(q) > EPS ? c/q : qFar;
+
+        float tmp = min(t1, t2);
+        t2 = max(t1, t2);
+        t1 = tmp;
+
+        t1 = clamp(t1, t0, t3);
+        t2 = clamp(t2, t0, t3);
+      }
+
+      //calculate sign of initial polynom at each critical point
+      bool s0 = c0 > 0;
+      bool s1 = (c0 + t1*(c1 + t1*(c2 + t1*c3))) > 0;
+      bool s2 = (c0 + t2*(c1 + t2*(c2 + t2*c3))) > 0;
+      bool s3 = (c0 + t3*(c1 + t3*(c2 + t3*c3))) > 0;
+
+      //determine the range to apply Newton's method
+      float nwt_min = t0;
+      float nwt_max = t0;
+      if (int(s0) != int(s1))
+      {
+        nwt_min = t0;
+        nwt_max = t1;
+      }
+      else if (int(s1) != int(s2))
+      {
+        nwt_min = t1;
+        nwt_max = t2;
+      }
+      else if (int(s2) != int(s3))
+      {
+        nwt_min = t2;
+        nwt_max = t3;
+      }
+
+      float rtn = -100;
+
+      if (nwt_min < nwt_max)
+      {
+        //perform Newton's method
+        const uint max_iters = 10;
+        uint iter = 0;
+        rtn = 0.5f*(nwt_min + nwt_max);
+        float f = 1000;
+        while (iter < max_iters && abs(f) >= EPS)
+        {
+          f = c0 + rtn*(c1 + rtn*(c2 + rtn*c3));
+          float df = c1 + rtn*(2*c2 + rtn*3*c3);
+          float dx = f/(df + sign(df)*1e-9f);
+          rtn -= dx;
+          iter++;
+        }
+        t = rtn;
+        hit = (t >= 0 && t <= qFar && abs(f) < EPS);
+      }
+      else
+      {
+        //no hit
+        hit = false;
+      }
+    }
+    else //if (m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_IT)
+    {
+      const uint IT_max_iters = 256;
+      const float k = 2;
+
+      float e = 0.1f*qFar;
+      float t_max = abs(c3) < EPS ? 1e6f : -c2/(3*c3);
+      float df_max = 3*c3*t_max*t_max + 2*c2*t_max + c1;
+
+      float dist = start_dist;
+      vec3 pp = start_q + t * ray_dir;
+
+      while (t < qFar && dist > EPS && iter < IT_max_iters)
+      {
+        float df_1 = 3*c3*t*t + 2*c2*t + c1;
+        float df_2 = 3*c3*(t+e)*(t+e) + 2*c2*(t+e) + c1;
+        float L = (t_max > t && t_max < t + e) ? max(df_max, max(df_1, df_2)) : max(df_1, df_2);
+        L = max(L, EPS);
+        float s = min((dist*d_inv)/L, e);
+        t += s;
+        e = k*s;
+        dist = start_sign*evalDistTrilinear(values, start_q + t * ray_dir);
+        pp = start_q + t * ray_dir;
+        iter++;
+      }
+      hit = (dist <= EPS);
+
+    }
+  }
+
+  float tReal = fNearFar.x + d * t;
+
+  if (t <= qFar && hit && tReal < pHit.t)
+  {
+    vec3 norm = vec3(0,0,1);
+    if (needNormal())
+    {
+      vec3 p0 = start_q + t * ray_dir;
+      const float h = 0.001f;
+      float ddx = (evalDistTrilinear(values, p0 + vec3(h,0,0)) -
+                   evalDistTrilinear(values, p0 + vec3(-h,0,0))) /
+                  (2 * h);
+      float ddy = (evalDistTrilinear(values, p0 + vec3(0,h,0)) -
+                   evalDistTrilinear(values, p0 + vec3(0,-h,0))) /
+                  (2 * h);
+      float ddz = (evalDistTrilinear(values, p0 + vec3(0,0,h)) -
+                   evalDistTrilinear(values, p0 + vec3(0,0,-h))) /
+                  (2 * h);
+
+      norm = start_sign*normalize(matmul4x3(m_instanceData[instId].transformInvTransposed, vec3(ddx,ddy,ddz)));
+    }
+
+    vec2 encoded_norm = encodeNormal(norm);
+
+    pHit.t = tReal;
+    pHit.primId = primId;
+    pHit.instId = instId;
+    pHit.geomId = geomId | (type << SH_TYPE);
+    pHit.coords[0] = 0;
+    pHit.coords[1] = 0;
+    pHit.coords[2] = encoded_norm.x;
+    pHit.coords[3] = encoded_norm.y;
+
+    if (ubo.m_preset.render_mode == MULTI_RENDER_MODE_ST_ITERATIONS)
+      pHit.primId = iter;
+  }
+}
+
+float evalDistTrilinear(const float values[8], vec3 dp) {
+  return (1-dp.x)*(1-dp.y)*(1-dp.z)*values[0] +
+         (1-dp.x)*(1-dp.y)*(  dp.z)*values[1] +
+         (1-dp.x)*(  dp.y)*(1-dp.z)*values[2] +
+         (1-dp.x)*(  dp.y)*(  dp.z)*values[3] +
+         (  dp.x)*(1-dp.y)*(1-dp.z)*values[4] +
+         (  dp.x)*(1-dp.y)*(  dp.z)*values[5] +
+         (  dp.x)*(  dp.y)*(1-dp.z)*values[6] +
+         (  dp.x)*(  dp.y)*(  dp.z)*values[7];
+}
+
+bool needNormal() {
+  return ubo.m_preset.render_mode == MULTI_RENDER_MODE_LAMBERT_NO_TEX ||
+         ubo.m_preset.render_mode == MULTI_RENDER_MODE_LAMBERT ||
+         ubo.m_preset.render_mode == MULTI_RENDER_MODE_NORMAL  ||
+         ubo.m_preset.render_mode == MULTI_RENDER_MODE_LOD ||
+         ubo.m_preset.render_mode == MULTI_RENDER_MODE_PHONG_NO_TEX ||
+         ubo.m_preset.render_mode == MULTI_RENDER_MODE_PHONG;
+}
+
+vec3 evalDistTrilinearGrad(const float values[8], vec3 dp) {
+  float ddist_dx = -(1-dp.y)*(1-dp.z)*values[0] +
+                   -(1-dp.y)*(  dp.z)*values[1] +
+                   -(  dp.y)*(1-dp.z)*values[2] +
+                   -(  dp.y)*(  dp.z)*values[3] +
+                    (1-dp.y)*(1-dp.z)*values[4] +
+                    (1-dp.y)*(  dp.z)*values[5] +
+                    (  dp.y)*(1-dp.z)*values[6] +
+                    (  dp.y)*(  dp.z)*values[7];
+
+  float ddist_dy = -(1-dp.x)*(1-dp.z)*values[0] +
+                   -(1-dp.x)*(  dp.z)*values[1] +
+                    (1-dp.x)*(1-dp.z)*values[2] +
+                    (1-dp.x)*(  dp.z)*values[3] +
+                   -(  dp.x)*(1-dp.z)*values[4] +
+                   -(  dp.x)*(  dp.z)*values[5] +
+                    (  dp.x)*(1-dp.z)*values[6] +
+                    (  dp.x)*(  dp.z)*values[7];
+
+  float ddist_dz = -(1-dp.x)*(1-dp.y)*values[0] +
+                    (1-dp.x)*(1-dp.y)*values[1] +
+                   -(1-dp.x)*(  dp.y)*values[2] +
+                    (1-dp.x)*(  dp.y)*values[3] +
+                   -(  dp.x)*(1-dp.y)*values[4] +
+                    (  dp.x)*(1-dp.y)*values[5] +
+                   -(  dp.x)*(  dp.y)*values[6] +
+                    (  dp.x)*(  dp.y)*values[7];
+
+  return vec3(ddist_dx,ddist_dy,ddist_dz);
+}
+
+CRT_Hit getRayNearestHit(vec4 posAndNear, vec4 dirAndFar) {
+  bool stopOnFirstHit = (dirAndFar.w <= 0.0f);
+  if(stopOnFirstHit)
+    dirAndFar.w *= -1.0f;
+  const vec3 rayDirInv = SafeInverse(dirAndFar.xyz);
+
+  CRT_Hit hit;
+  hit.t      = dirAndFar.w;
+  hit.primId = uint32_t(-1);
+  hit.instId = uint32_t(-1);
+  hit.geomId = uint32_t(-1);
+  hit.coords[0] = 1.0f;
+  hit.coords[1] = 0.0f;
+  hit.coords[2] = 0.0f;
+  hit.coords[3] = 0.0f;
+
+  {
+    uint nodeIdx = 0;
+    do
+    {
+      uint travFlags = 0;
+      uint leftOffset = 0;
+      do
+      {
+        const BVHNode currNode = m_nodesTLAS[nodeIdx];
+        const vec2 boxHit = RayBoxIntersection2(posAndNear.xyz, rayDirInv, currNode.boxMin, currNode.boxMax);
+        const bool intersects = (boxHit.x <= boxHit.y) && (boxHit.y > posAndNear.w) && (boxHit.x < hit.t); // (tmin <= tmax) && (tmax > 0.f) && (tmin < curr_t)
+
+        travFlags  = (currNode.leftOffset & LEAF_BIT) | uint32_t(intersects); // travFlags  = (((currNode.leftOffset & LEAF_BIT) == 0) ? 0 : LEAF_BIT) | (intersects ? 1 : 0);
+        leftOffset = currNode.leftOffset;
+        nodeIdx    = isLeafOrNotIntersect(travFlags) ? currNode.escapeIndex : leftOffset;
+
+      } while (notLeafAndIntersect(travFlags) && nodeIdx != 0 && nodeIdx < 0xFFFFFFFE);
+
+      if(isLeafAndIntersect(travFlags))
+      {
+        const uint instId = EXTRACT_START(leftOffset);
+        const uint geomId = m_instanceData[instId].geomId;
+
+        // transform ray with matrix to local space
+        //
+        const vec3 ray_pos = matmul4x3(m_instanceData[instId].transformInv, posAndNear.xyz);
+        const vec3 ray_dir = matmul3x3(m_instanceData[instId].transformInv, dirAndFar.xyz); // DON'float NORMALIZE IT !!!! When we transform to local space of node, ray_dir must be unnormalized!!!
+
+        BVH2TraverseF32(ray_pos, ray_dir, posAndNear.w, instId, geomId, stopOnFirstHit, hit);
+      }
+    } while (nodeIdx < 0xFFFFFFFE && !(stopOnFirstHit && hit.primId != uint32_t(-1))); //
+  }
+
+  return hit;
+}
+
+void intersectBrick(uint type, const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, uint bvhNodeId, uint a_count, inout CRT_Hit pHit) {
+  const float brick_border_width = 0.004f;
+  float tricub_values[64], trilinear_values[8]; // values
+
+  uint nodeId,  primId;
+  float d, qNear, qFar;
+  vec2 fNearFar;
+  vec3 start_q;
+
+  qNear = 1.0f;
+
+  uint sdfId = m_geomData[geomId].offset.x;
+  primId = bvhNodeId; //id of bbox in BLAS
+  nodeId = primId + m_SdfSBSRoots[sdfId];
+  SdfSBSHeader header = m_SdfSBSHeaders[sdfId];
+  uint v_size = header.brick_size + 2*header.brick_pad + 1;
+
+  float px = m_SdfSBSNodes[nodeId].pos_xy >> 16;
+  float py = m_SdfSBSNodes[nodeId].pos_xy & 0x0000FFFF;
+  float pz = m_SdfSBSNodes[nodeId].pos_z_lod_size >> 16;
+  float sz = m_SdfSBSNodes[nodeId].pos_z_lod_size & 0x0000FFFF;
+  float sz_inv = 2.0f/sz;
+
+  d = 2.0f/(sz*float(header.brick_size));
+
+  vec3 brick_min_pos = vec3(-1,-1,-1) + sz_inv*vec3(px,py,pz);
+  vec3 brick_max_pos = brick_min_pos + sz_inv*vec3(1,1,1);
+  vec3 brick_size = brick_max_pos - brick_min_pos;
+
+  vec2 brick_fNearFar = RayBoxIntersection2(ray_pos, SafeInverse(ray_dir), brick_min_pos, brick_max_pos);
+  if (ubo.m_preset_dr.debug_render_mode == DR_DEBUG_RENDER_MODE_BRICK_BORDER && brick_fNearFar.x < brick_fNearFar.y)
+  {
+    vec3 hit_pos = ray_pos + brick_fNearFar.x*ray_dir;
+    int border_hits = int(abs(hit_pos.x - brick_min_pos.x) < brick_border_width) + int(abs(hit_pos.y - brick_min_pos.y) < brick_border_width) + int(abs(hit_pos.z - brick_min_pos.z) < brick_border_width);
+    border_hits    += int(abs(hit_pos.x - brick_max_pos.x) < brick_border_width) + int(abs(hit_pos.y - brick_max_pos.y) < brick_border_width) + int(abs(hit_pos.z - brick_max_pos.z) < brick_border_width);
+    bool hits_border = border_hits >= 2;
+    if (hits_border && pHit.t > brick_fNearFar.x)
+    {
+      pHit.primId = 0xFFFFFFFF;
+      pHit.instId = 369;
+      pHit.t = 0.f;
+      return;
+    }
+  }
+  float old_t = pHit.t;
+  while (brick_fNearFar.x < brick_fNearFar.y && pHit.t == old_t)
+  {
+    vec3 hit_pos = ray_pos + brick_fNearFar.x*ray_dir;
+    vec3 local_pos = (hit_pos - brick_min_pos) * (0.5f*sz*float(header.brick_size));
+    vec3 voxelPos = floor(clamp(local_pos, 1e-6f, float(header.brick_size)-1e-6f));
+
+    vec3 min_pos = brick_min_pos + d*voxelPos;
+    vec3 max_pos = min_pos + d*vec3(1,1,1);
+    vec3 size = max_pos - min_pos;
+
+    float vmin = 0;
+
+    if (ubo.m_preset.interpolation_mode == INTERPOLATION_MODE_TRILINEAR)
+    {
+      vmin = loadDistTrilinear(nodeId, voxelPos, v_size, sz_inv, header, trilinear_values);
+    }
+    else
+    {
+      vmin = loadDistTricubic(nodeId, voxelPos, v_size, sz_inv, header, tricub_values);
+    }
+
+    fNearFar = RayBoxIntersection2(ray_pos, SafeInverse(ray_dir), min_pos, max_pos);
+    if (tNear < fNearFar.x && vmin <= 0.0f)
+    {
+      vec3 start_pos = ray_pos + fNearFar.x*ray_dir;
+      start_q = (start_pos - min_pos) * (0.5f*sz*float(header.brick_size));
+      qFar = (fNearFar.y - fNearFar.x) * (0.5f*sz*float(header.brick_size));
+
+      if (ubo.m_preset.interpolation_mode == INTERPOLATION_MODE_TRILINEAR)
+      {
+        intersectVoxelTrilinear(type, ray_dir, instId, geomId, trilinear_values, nodeId, primId, d, 0.0f, qFar, fNearFar, start_q, /*in */
+                               pHit); /*out*/
+      }
+      else
+      {
+        intersectVoxelTricubic(type, ray_dir, instId, geomId, tricub_values, nodeId, primId, d, 0.0f, qFar, fNearFar, start_q, /*in */
+                               pHit);
+      }
+
+      if (ubo.m_preset.interpolation_mode == INTERPOLATION_MODE_TRILINEAR && header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN &&
+          ubo.m_preset.normal_mode == NORMAL_MODE_SDF_SMOOTHED &&
+          needNormal() && pHit.t != old_t)
+      {
+        const float beta = 0.5f;
+        vec3 dp = start_q + ((pHit.t - fNearFar.x)/d)*ray_dir; //linear interpolation coefficients in voxels
+
+        vec3 normals[8];
+        float values_n[8];
+        for (int i=0;i<8;i++)
+          normals[i] = vec3(0,0,0);
+
+        vec3 nmq = vec3(0.5f,0.5f,0.5f);
+        nmq.x = dp.x < 0.5f ? step(-beta, beta, dp.x) : step(-beta, beta, dp.x - 1.0f);
+        nmq.y = dp.y < 0.5f ? step(-beta, beta, dp.y) : step(-beta, beta, dp.y - 1.0f);
+        nmq.z = dp.z < 0.5f ? step(-beta, beta, dp.z) : step(-beta, beta, dp.z - 1.0f);
+
+        ivec3 voxelPos0 = ivec3(int((dp.x < 0.5f ? voxelPos.x - 1 : voxelPos.x)),int((dp.y < 0.5f ? voxelPos.y - 1 : voxelPos.y)),int((dp.z < 0.5f ? voxelPos.z - 1 : voxelPos.z)));
+        for (int i=0;i<8;i++)
+        {
+          ivec3 VoxelPosI = voxelPos0 + ivec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+          ivec3 BrickPosI = ivec3((VoxelPosI.x >= 0 ? (uint(VoxelPosI.x) < header.brick_size ? 0 : 1) : -1),(VoxelPosI.y >= 0 ? (uint(VoxelPosI.y) < header.brick_size ? 0 : 1) : -1),(VoxelPosI.z >= 0 ? (uint(VoxelPosI.z) < header.brick_size ? 0 : 1) : -1));
+
+          uint neighborId = 0;
+          neighborId += 3*3 * (BrickPosI.x + 1);
+          neighborId +=   3 * (BrickPosI.y + 1);
+          neighborId +=       (BrickPosI.z + 1);
+
+          vec3 dVoxelPos = vec3(VoxelPosI) - voxelPos;
+          uint32_t neighbor_nodeId;
+          vec3 neighbor_voxelPos;
+
+          if (neighborId == 9+3+1)//we have our neighbor voxel in the same brick
+          {
+            neighbor_nodeId = nodeId;
+            neighbor_voxelPos = vec3(VoxelPosI);
+          }
+          else //we have our neighbor voxel in a different brick, read it from neigbors data
+          {
+            uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+            uint neighbors_data_offset = v_size*v_size*v_size + 8;
+
+            neighbor_nodeId = m_SdfSBSData[v_off + neighbors_data_offset + neighborId];
+            neighbor_voxelPos = vec3(VoxelPosI) - float(header.brick_size)*vec3(BrickPosI);
+          }
+
+          if (neighbor_nodeId != INVALID_IDX)
+          {
+            loadDistTrilinear(neighbor_nodeId, neighbor_voxelPos, v_size, sz_inv, header, values_n);
+            normals[i] = normalize(evalDistTrilinearGrad(values_n, dp - dVoxelPos));
+          }
+        }
+
+        vec3 smoothed_norm = (1-nmq.x)*(1-nmq.y)*(1-nmq.z)*normals[0] +
+                               (1-nmq.x)*(1-nmq.y)*(  nmq.z)*normals[1] +
+                               (1-nmq.x)*(  nmq.y)*(1-nmq.z)*normals[2] +
+                               (1-nmq.x)*(  nmq.y)*(  nmq.z)*normals[3] +
+                               (  nmq.x)*(1-nmq.y)*(1-nmq.z)*normals[4] +
+                               (  nmq.x)*(1-nmq.y)*(  nmq.z)*normals[5] +
+                               (  nmq.x)*(  nmq.y)*(1-nmq.z)*normals[6] +
+                               (  nmq.x)*(  nmq.y)*(  nmq.z)*normals[7];
+        smoothed_norm = normalize(smoothed_norm);
+        vec2 encoded_norm = encodeNormal(smoothed_norm);
+
+        pHit.coords[2] = encoded_norm.x;
+        pHit.coords[3] = encoded_norm.y;
+      }
+    }
+
+    brick_fNearFar.x += max(0.0f, fNearFar.y-brick_fNearFar.x) + 1e-6f;
+  }
+
+  //ray hit a brick
+  if (pHit.t < old_t)
+  {
+    vec3 pos = ray_pos + pHit.t*ray_dir;
+    vec3 dp = (pos - brick_min_pos)*(0.5f*sz);
+
+    if (header.aux_data == SDF_SBS_NODE_LAYOUT_DX_UV16)
+    {
+      uint vals_per_int = 4/header.bytes_per_value;
+      uint t_off = m_SdfSBSNodes[nodeId].data_offset + (v_size*v_size*v_size+vals_per_int-1)/vals_per_int;
+
+      pHit.coords[0] = (1-dp.x)*(1-dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+0] >> 16)) +
+                        (1-dp.x)*(1-dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+1] >> 16)) +
+                        (1-dp.x)*(  dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+2] >> 16)) +
+                        (1-dp.x)*(  dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+3] >> 16)) +
+                        (  dp.x)*(1-dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+4] >> 16)) +
+                        (  dp.x)*(1-dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+5] >> 16)) +
+                        (  dp.x)*(  dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+6] >> 16)) +
+                        (  dp.x)*(  dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+7] >> 16));
+
+      pHit.coords[1] = (1-dp.x)*(1-dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+0] & 0xFFFF)) +
+                        (1-dp.x)*(1-dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+1] & 0xFFFF)) +
+                        (1-dp.x)*(  dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+2] & 0xFFFF)) +
+                        (1-dp.x)*(  dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+3] & 0xFFFF)) +
+                        (  dp.x)*(1-dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+4] & 0xFFFF)) +
+                        (  dp.x)*(1-dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+5] & 0xFFFF)) +
+                        (  dp.x)*(  dp.y)*(1-dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+6] & 0xFFFF)) +
+                        (  dp.x)*(  dp.y)*(  dp.z)*(1.5259022e-5f*float(m_SdfSBSData[t_off+7] & 0xFFFF));
+    }
+    else if (header.aux_data == SDF_SBS_NODE_LAYOUT_DX_RGB8)
+    {
+      uint vals_per_int = 4/header.bytes_per_value;
+      uint t_off = m_SdfSBSNodes[nodeId].data_offset + (v_size*v_size*v_size+vals_per_int-1)/vals_per_int;
+
+      vec3 color = (1-dp.x)*(1-dp.y)*(1-dp.z)*vec3((m_SdfSBSData[t_off+0] >> 0) & 0xFF,(m_SdfSBSData[t_off+0] >> 8) & 0xFF,(m_SdfSBSData[t_off+0] >> 16) & 0xFF) +
+                     (1-dp.x)*(1-dp.y)*(  dp.z)*vec3((m_SdfSBSData[t_off+1] >> 0) & 0xFF,(m_SdfSBSData[t_off+1] >> 8) & 0xFF,(m_SdfSBSData[t_off+1] >> 16) & 0xFF) +
+                     (1-dp.x)*(  dp.y)*(1-dp.z)*vec3((m_SdfSBSData[t_off+2] >> 0) & 0xFF,(m_SdfSBSData[t_off+2] >> 8) & 0xFF,(m_SdfSBSData[t_off+2] >> 16) & 0xFF) +
+                     (1-dp.x)*(  dp.y)*(  dp.z)*vec3((m_SdfSBSData[t_off+3] >> 0) & 0xFF,(m_SdfSBSData[t_off+3] >> 8) & 0xFF,(m_SdfSBSData[t_off+3] >> 16) & 0xFF) +
+                     (  dp.x)*(1-dp.y)*(1-dp.z)*vec3((m_SdfSBSData[t_off+4] >> 0) & 0xFF,(m_SdfSBSData[t_off+4] >> 8) & 0xFF,(m_SdfSBSData[t_off+4] >> 16) & 0xFF) +
+                     (  dp.x)*(1-dp.y)*(  dp.z)*vec3((m_SdfSBSData[t_off+5] >> 0) & 0xFF,(m_SdfSBSData[t_off+5] >> 8) & 0xFF,(m_SdfSBSData[t_off+5] >> 16) & 0xFF) +
+                     (  dp.x)*(  dp.y)*(1-dp.z)*vec3((m_SdfSBSData[t_off+6] >> 0) & 0xFF,(m_SdfSBSData[t_off+6] >> 8) & 0xFF,(m_SdfSBSData[t_off+6] >> 16) & 0xFF) +
+                     (  dp.x)*(  dp.y)*(  dp.z)*vec3((m_SdfSBSData[t_off+7] >> 0) & 0xFF,(m_SdfSBSData[t_off+7] >> 8) & 0xFF,(m_SdfSBSData[t_off+7] >> 16) & 0xFF);
+
+      color = clamp(floor(color + 0.5f), 0.0f, 255.0f);
+
+      pHit.coords[0] = color.x + color.y/256.0f;
+      pHit.coords[1] = color.z;
+
+    }
+    else if (header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F ||
+             header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN)
+    {
+      uint t_off = m_SdfSBSNodes[nodeId].data_offset + v_size*v_size*v_size;
+
+      vec3 color = (1-dp.x)*(1-dp.y)*(1-dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+0]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+0]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+0]+2]) +
+                     (1-dp.x)*(1-dp.y)*(  dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+1]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+1]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+1]+2]) +
+                     (1-dp.x)*(  dp.y)*(1-dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+2]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+2]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+2]+2]) +
+                     (1-dp.x)*(  dp.y)*(  dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+3]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+3]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+3]+2]) +
+                     (  dp.x)*(1-dp.y)*(1-dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+4]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+4]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+4]+2]) +
+                     (  dp.x)*(1-dp.y)*(  dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+5]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+5]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+5]+2]) +
+                     (  dp.x)*(  dp.y)*(1-dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+6]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+6]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+6]+2]) +
+                     (  dp.x)*(  dp.y)*(  dp.z)*vec3(m_SdfSBSDataF[m_SdfSBSData[t_off+7]+0],m_SdfSBSDataF[m_SdfSBSData[t_off+7]+1],m_SdfSBSDataF[m_SdfSBSData[t_off+7]+2]);
+
+      color = clamp(floor(255.0f*color + 0.5f), 0.0f, 255.0f);
+
+      pHit.coords[0] = color.x + color.y/256.0f;
+      pHit.coords[1] = color.z;
+    }
+  }
+  else if (ubo.m_preset_dr.debug_render_mode == DR_DEBUG_RENDER_MODE_BRICK_BORDER && brick_fNearFar.x < brick_fNearFar.y)
+  {
+    vec3 hit_pos = ray_pos + brick_fNearFar.y*ray_dir;
+    int border_hits = int(abs(hit_pos.x - brick_min_pos.x) < brick_border_width) + int(abs(hit_pos.y - brick_min_pos.y) < brick_border_width) + int(abs(hit_pos.z - brick_min_pos.z) < brick_border_width);
+    border_hits    += int(abs(hit_pos.x - brick_max_pos.x) < brick_border_width) + int(abs(hit_pos.y - brick_max_pos.y) < brick_border_width) + int(abs(hit_pos.z - brick_max_pos.z) < brick_border_width);
+    bool hits_border = border_hits >= 2;
+    if (hits_border && pHit.t > brick_fNearFar.y)
+    {
+      pHit.primId = 0xFFFFFFFF;
+      pHit.instId = 369;
+      pHit.t = 0.f;
+    }
+  }
+}
+
+void intersectVoxelTricubic(uint type, const vec3 ray_dir, uint instId, uint geomId, inout float values[64], uint nodeId, uint primId, float d, float qNear, float qFar, vec2 fNearFar, vec3 start_q, inout CRT_Hit pHit) {
+  const float EPS = 1e-6f;
+  float d_inv = 1.0f / d;
+  float t = qNear;
+  bool hit = false;
+  uint iter = 0;
+
+  float start_dist = 10000;
+  float start_sign = 1;
+
+  float point[3] = {(start_q + t * ray_dir).x, (start_q + t * ray_dir).y, (start_q + t * ray_dir).z};
+  start_dist = tricubicInterpolation(values, point);
+
+  if (ubo.m_preset.representation_mode == REPRESENTATION_MODE_SURFACE)
+    start_sign = sign(start_dist);
+  start_dist *= start_sign;
+
+  if (start_dist <= EPS || ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_BBOX)
+  {
+    hit = true;
+  }
+  else if (ubo.m_preset.sdf_node_intersect == SDF_OCTREE_NODE_INTERSECT_ST)
+  {
+    const uint ST_max_iters = 256;
+    float dist = start_dist;
+    vec3 pp0 = start_q + t * ray_dir;
+
+    while (t < qFar && dist > EPS && iter < ST_max_iters)
+    {
+      t += dist * d_inv;
+
+      float point[3] = {(start_q + t * ray_dir).x, (start_q + t * ray_dir).y, (start_q + t * ray_dir).z};
+      dist = tricubicInterpolation(values, point);
+
+      vec3 pp = start_q + t * ray_dir;
+      iter++;
+    }
+    hit = (dist <= EPS);
+  }
+
+  float tReal = fNearFar.x + d * t;
+
+  if (t <= qFar && hit && tReal < pHit.t)
+  {
+    vec3 norm = vec3(0,0,1);
+    if (needNormal())
+    {
+      vec3 p0 = start_q + t * ray_dir;
+      const float h = 0.001f;
+
+      float p1[3] = {(p0 + vec3(h,0,0)).x, (p0).y, (p0).z};
+      float p2[3] = {(p0 + vec3(-h,0,0)).x, p0.y, p0.z};
+
+      float ddx = (tricubicInterpolation(values, p1) -
+                   tricubicInterpolation(values, p2)) /
+                  (2 * h);
+
+      float p3[3] = {p0.x, (p0 + vec3(0,h,0)).y, p0.z};
+      float p4[3] = {p0.x, (p0 + vec3(0,-h,0)).y, p0.z};
+      float ddy = (tricubicInterpolation(values, p3) -
+                   tricubicInterpolation(values, p4)) /
+                  (2 * h);
+
+      float p5[3] = {p0.x, p0.y, (p0 + vec3(0,0,h)).z};
+      float p6[3] = {p0.x, p0.y, (p0 + vec3(0,0,-h)).z};
+
+      float ddz = (tricubicInterpolation(values, p5) -
+                   tricubicInterpolation(values, p6)) /
+                  (2 * h);
+
+      norm = start_sign * normalize(matmul4x3(m_instanceData[instId].transformInvTransposed, vec3(ddx,ddy,ddz)));
+    }
+
+    vec2 encoded_norm = encodeNormal(norm);
+
+    pHit.t = tReal;
+    pHit.primId = primId;
+    pHit.instId = instId;
+    pHit.geomId = geomId | (type << SH_TYPE);
+    pHit.coords[0] = 0;
+    pHit.coords[1] = 0;
+    pHit.coords[2] = encoded_norm.x;
+    pHit.coords[3] = encoded_norm.y;
+
+    if (ubo.m_preset.render_mode == MULTI_RENDER_MODE_ST_ITERATIONS)
+      pHit.primId = iter;
+  }
+}
+
+float loadDistTrilinear(uint nodeId, vec3 voxelPos, uint v_size, float sz_inv, in SdfSBSHeader header, inout float values[8]) {
+  float vmin = 1e6f;
+
+  if (header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F ||
+      header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN)
+  {
+    uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+
+    for (int i = 0; i < 8; i++)
+    {
+      uvec3 vPos = uvec3(voxelPos) + uvec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+      uint vId = SBS_v_to_i(float(vPos.x), float(vPos.y), float(vPos.z), v_size, header.brick_pad);
+      values[i] = m_SdfSBSDataF[m_SdfSBSData[v_off + vId]];
+      vmin = min(vmin, values[i]);
+    }
+  }
+  else
+  {
+    uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+    uint vals_per_int = 4 / header.bytes_per_value;
+    uint bits = 8 * header.bytes_per_value;
+    uint max_val = header.bytes_per_value == 4 ? 0xFFFFFFFF : ((1 << bits) - 1);
+    float d_max = 1.73205081f * sz_inv;
+    float mult = 2 * d_max / float(max_val);
+    for (int i = 0; i < 8; i++)
+    {
+      uvec3 vPos = uvec3(voxelPos) + uvec3((i & 4) >> 2,(i & 2) >> 1,i & 1);
+      uint vId = SBS_v_to_i(float(vPos.x), float(vPos.y), float(vPos.z), v_size, header.brick_pad);;
+      values[i] = -d_max + mult * ((m_SdfSBSData[v_off + vId / vals_per_int] >> (bits * (vId % vals_per_int))) & max_val);
+      vmin = min(vmin, values[i]);
+    }
+  }
+
+  return vmin;
+}
+
+vec3 rand3(uint x, uint y, uint iter) {
+  x = x + 1233u*(iter+ubo.m_seed) % 171u;
+  y = y + 453u*(iter+ubo.m_seed) % 765u;
+  uvec3 v = uvec3(x,y,x ^ y);
+
+  // http://www.jcgt.org/published/0009/03/02/
+  v = v * 1664525u + 1013904223u;
+
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+
+  v.x ^= v.x >> 16u;
+  v.y ^= v.y >> 16u;
+  v.z ^= v.z >> 16u;
+
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+
+  return vec3(v) * (1.0f/float(0xffffffffu));
+}
+
+vec2 rand2(uint x, uint y, uint iter) {
+  vec3 r3 = rand3(x, y, iter);
+  return vec2(r3.x,r3.y);
+}
+
+float tricubicInterpolation(const float grid[64], const float dp[3]) {
+  float res = 0;
+  float values_yz[16];
+  float values_z[4];
+
+  for (uint j = 0; j < 4; ++j)
+  {
+    for (uint k = 0; k < 4; ++k)
+    {
+      //m_SdfGridData[off + (vox_u.z)*size.x*size.y + (vox_u.y)*size.x + (vox_u.x)]
+      values_yz[4*j + k] =
+        tricubic_spline(
+            grid[k*4*4 + (j)*4 + (0)],
+            grid[k*4*4 + (j)*4 + (1)],
+            grid[k*4*4 + (j)*4 + (2)],
+            grid[k*4*4 + (j)*4 + (3)],
+            dp[0]
+      );
+    }
+  }
+
+  for (uint k = 0; k < 4; ++k)
+  {
+    values_z[k] =
+      tricubic_spline(
+          values_yz[4*0 + k],
+          values_yz[4*1 + k],
+          values_yz[4*2 + k],
+          values_yz[4*3 + k],
+          dp[1]
+    );
+  }
+
+  res = tricubic_spline(values_z[0], values_z[1], values_z[2], values_z[3], dp[2]);
+
+  return res;
+}
+
+float loadDistTricubic(uint nodeId, vec3 voxelPos, uint v_size, float sz_inv, in SdfSBSHeader header, inout float values[64]) {
+  float vmin = 1e6f;
+
+  if (header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F ||
+      header.aux_data == SDF_SBS_NODE_LAYOUT_ID32F_IRGB32F_IN)
+  {
+    uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+
+    vec3 p0 = vec3(ivec3(voxelPos)) - 1;
+
+    for (int x = 0; x < 4; x++)
+    {
+      for (int y = 0; y < 4; y++)
+      {
+        for (int z = 0; z < 4; z++)
+        {
+          vec3 vPos = p0 + vec3(x,y,z);
+          uint vId = SBS_v_to_i(vPos.x, vPos.y, vPos.z, v_size, header.brick_pad);
+
+          values[16 * z + 4 * y + x] = m_SdfSBSDataF[m_SdfSBSData[v_off + vId]];
+          vmin = min(vmin, values[16 * z + 4 * y + x]);
+        }
+      }
+    }
+  }
+  else
+  {
+    uint v_off = m_SdfSBSNodes[nodeId].data_offset;
+    uint vals_per_int = 4 / header.bytes_per_value;
+    uint bits = 8 * header.bytes_per_value;
+    uint max_val = header.bytes_per_value == 4 ? 0xFFFFFFFF : ((1 << bits) - 1);
+    float d_max = 1.73205081f * sz_inv;
+    float mult = 2 * d_max / float(max_val);
+
+    vec3 p0 = vec3(ivec3(voxelPos)) - 1;
+
+    for (int x = 0; x < 4; x++)
+    {
+      for (int y = 0; y < 4; y++)
+      {
+        for (int z = 0; z < 4; z++)
+        {
+          vec3 vPos = p0 + vec3(x,y,z);
+          uint vId = SBS_v_to_i(vPos.x, vPos.y, vPos.z, v_size, header.brick_pad);
+
+          values[16 * z + 4 * y + x] = -d_max + mult * ((m_SdfSBSData[v_off + vId / vals_per_int] >> (bits * (vId % vals_per_int))) & max_val);
+          vmin = min(vmin, values[16 * z + 4 * y + x]);
+        }
+      }
+    }
+  }
+
+  return vmin;
+}
+
+void BVH2TraverseF32(const vec3 ray_pos, const vec3 ray_dir, float tNear, uint instId, uint geomId, bool stopOnFirstHit, inout CRT_Hit pHit) {
+  const uint bvhOffset = m_geomData[geomId].bvhOffset;
+
+  uint32_t stack[STACK_SIZE];
+  int top = 0;
+  uint leftNodeOffset = 0;
+  bool hitFound = false; //set to true if we found a hit with an opaque object
+                         //1) if stopOnFirstHit = true, it is some hit, not closest
+                         //2) if we hit and object of some specific type (i.e. octree)
+                         //   we can guarantee that the first hit will be the closest
+
+  const vec3 rayDirInv = SafeInverse(ray_dir);
+  while (top >= 0 && !hitFound)
+  {
+    while (top >= 0 && ((leftNodeOffset & LEAF_BIT) == 0))
+    {
+      const BVHNodePair fatNode = m_nodePairsBLAS[bvhOffset + leftNodeOffset];
+
+      const uint node0_leftOffset = fatNode.left.leftOffset;
+      const uint node1_leftOffset = fatNode.right.leftOffset;
+
+      const vec2 tm0 = RayBoxIntersection2(ray_pos, rayDirInv, fatNode.left.boxMin, fatNode.left.boxMax);
+      const vec2 tm1 = RayBoxIntersection2(ray_pos, rayDirInv, fatNode.right.boxMin, fatNode.right.boxMax);
+
+      const bool hitChild0 = (tm0.x <= tm0.y) && (tm0.y >= tNear) && (tm0.x <= pHit.t);
+      const bool hitChild1 = (tm1.x <= tm1.y) && (tm1.y >= tNear) && (tm1.x <= pHit.t);
+
+      // traversal decision
+      leftNodeOffset = hitChild0 ? node0_leftOffset : node1_leftOffset;
+
+      if (hitChild0 && hitChild1)
+      {
+        leftNodeOffset = (tm0.x <= tm1.x) ? node0_leftOffset : node1_leftOffset; // GPU style branch
+        stack[top]     = (tm0.x <= tm1.x) ? node1_leftOffset : node0_leftOffset; // GPU style branch
+        top++;
+      }
+
+      if (!hitChild0 && !hitChild1) // both miss, stack.pop()
+      {
+        top--;
+        leftNodeOffset = stack[max(top, 0)];
+      }
+
+    } // end while (searchingForLeaf)
+
+    // leaf node, intersect triangles
+    //
+    if (top >= 0 && leftNodeOffset != 0xFFFFFFFF)
+    {
+      CRT_LeafInfo leafInfo;
+      leafInfo.primId = 0xFFFFFFFF;
+      leafInfo.aabbId = EXTRACT_START(leftNodeOffset);
+      leafInfo.instId = instId;
+      leafInfo.geomId = geomId;
+      leafInfo.rayxId = 0xFFFFFFFF;
+      leafInfo.rayyId = 0xFFFFFFFF;
+
+      const float SDF_BIAS = 0.01f;
+      const float tNearSdf = max(tNear, SDF_BIAS);
+
+      uint hitTag = AbstractObjectDR_Intersect_m_abstractObjectPtrs(geomId,vec4(ray_pos, tNearSdf),vec4(ray_dir, 1e9f),leafInfo,pHit );
+      hitFound = (hitTag != 0 /*TAG_NONE*/) && stopOnFirstHit; // Note: differs from in BVH2Common, doesn't use 'first_hit_is_closest' because types aren't supported
+    }
+
+    // continue BVH traversal
+    //
+    top--;
+    leftNodeOffset = stack[max(top, 0)];
+
+  } // end while (top >= 0)
+
+}
+
+vec4 decodeRGBA8(uint c) {
+  uvec4 col = uvec4(c & 0xFF,(c>>8) & 0xFF,(c>>16) & 0xFF,(c>>24) & 0xFF);
+  return vec4(float(col.x) * (1.0f/255.0f),float(col.y) * (1.0f/255.0f),float(col.z) * (1.0f/255.0f),float(col.w) * (1.0f/255.0f));
+}
+
+vec3 decodeNormal(vec2 e) {
+  vec3 v = vec3(e.x,e.y,1.0f - abs(e.x) - abs(e.y));
+  if (v.z < 0.0f)
+  {
+    float vx = v.x;
+    v.x = (1.0f - abs(v.y)) * ((v.x >= 0.0f) ? +1.0f : -1.0f);
+    v.y = (1.0f - abs(vx)) * ((v.y >= 0.0f) ? +1.0f : -1.0f);
+  }
+  return normalize(v);
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout( push_constant ) uniform kernelArgs
+{
+  uint iNumElementsX; 
+  uint iNumElementsY; 
+  uint iNumElementsZ; 
+  uint tFlagsMask;    
+} kgenArgs;
+
+///////////////////////////////////////////////////////////////// subkernels here
+vec4 kernel_rayTrace(uint tidX, in vec4 rayPosAndNear, in vec4 rayDirAndFar) 
+{
+  
+  const vec4 rayPos = rayPosAndNear;
+  const vec4 rayDir = rayDirAndFar ;
+  const uint XY = m_packedXY[tidX];
+  const uint x = (XY & 0x0000FFFF);
+  const uint y = (XY & 0xFFFF0000) >> 16;
+
+
+  CRT_Hit hit = getRayNearestHit(rayPos, rayDir);
+
+  if (hit.primId == 0xFFFFFFFF) //no hit
+  {
+    return (ubo.m_preset_dr.debug_render_mode == DR_DEBUG_RENDER_MODE_BRICK_BORDER && hit.instId == 369) ? vec4(0.25,1.,1.,1.) :  ubo.m_bg_color;
+  }
+
+  float z = hit.t;
+  float z_near = 0.1;
+  float z_far = 10;
+
+  vec4 res_color = vec4(1,0,1,1); //if pixel is purple at the end, then something gone wrong!
+  uint type = hit.geomId >> SH_TYPE;
+  uint geomId = hit.geomId & GEOM_ID_MASK;
+  vec2 tc = vec2(0,0);
+  vec3 norm = vec3(1,0,0);
+
+  tc = vec2(hit.coords[0],hit.coords[1]);
+  norm = decodeNormal(vec2(hit.coords[2],hit.coords[3]));
+
+  float norm_sign = sign(dot(-1.0f*rayDir.xyz, norm));
+  norm = norm * norm_sign;
+
+  switch (ubo.m_preset.render_mode)
+  {
+  case MULTI_RENDER_MODE_MASK:
+    res_color = vec4(1,1,1,1);
+    break;
+
+  case MULTI_RENDER_MODE_DEPTH:
+  {
+    float d = (1 / z - 1 / z_near) / (1 / z_far - 1 / z_near);
+    res_color = vec4(d,d,d,1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_LINEAR_DEPTH:
+  {
+    float d = ((z - z_near) / (z_far - z_near));
+    res_color = vec4(d,d,d,1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_HSV_DEPTH:
+  {
+    vec3 isect_pt = (rayPos + z * rayDir).xyz;
+    float z_transformed = (isect_pt.z + 1.f) * 2.f;
+    z_transformed = z_transformed - int(z_transformed);
+    if (z_transformed < 0.f)
+      z_transformed = 1.f + z_transformed;
+    vec3 hsv_col = vec3(z_transformed,1.f,1.f);
+
+    // HSV -> RGB
+    res_color = vec4(hsv_col.z,hsv_col.z,hsv_col.z,1.f);
+    float Vmin = (1.f - hsv_col.y) * hsv_col.z;
+    float H_i = 0.f;
+    float a = (hsv_col.z - Vmin) * modf(hsv_col.x * 6.f, H_i);
+    uint H_i_int = uint32_t(H_i);
+    H_i_int = H_i_int <= 5u ? H_i_int : 5u;
+
+    res_color[(2u + (H_i_int >> 1)) % 3u] = Vmin;
+    if ((H_i_int & 1u) != 0u)
+      res_color[H_i_int >> 1] = hsv_col.z - a;
+    else
+      res_color[(1u + (H_i_int >> 1)) % 3u] = Vmin + a;
+    res_color.w = 1.f;
+  }
+  break;
+
+  case MULTI_RENDER_MODE_INVERSE_LINEAR_DEPTH:
+  {
+    float d = 1 - ((z - z_near) / (z_far - z_near));
+    res_color = vec4(d,d,d,1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_PRIMITIVE:
+  {
+    res_color = decodeRGBA8(m_palette[(hit.primId) % palette_size]);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_TYPE:
+  {
+    res_color = decodeRGBA8(m_palette[type % palette_size]);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_GEOM:
+  {
+    res_color = decodeRGBA8(m_palette[geomId % palette_size]);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_MATERIAL:
+  {
+    uint matId = m_matIdbyPrimId[m_matIdOffsets[geomId].x + hit.primId % m_matIdOffsets[geomId].y];
+    res_color = decodeRGBA8(m_palette[matId % palette_size]);
+  }
+
+  case MULTI_RENDER_MODE_NORMAL:
+  {
+    res_color = vec4(abs(norm), 1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_BARYCENTRIC:
+  {
+    res_color = vec4(hit.coords[0],hit.coords[1],1 - hit.coords[0] - hit.coords[1],1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_ST_ITERATIONS:
+  {
+    if (hit.primId == 0)
+    {
+      res_color = vec4(0.5,0.5,0.5,1);
+    }
+    else if (hit.primId <= 64)
+    {
+      float q = clamp(float(hit.primId) / 64, 0.0f, 1.0f);
+      res_color = q * vec4(0,0,1,1) + (1 - q) * vec4(0,1,0,1);
+    }
+    else
+    {
+      float q = clamp(float(hit.primId - 64) / (256 - 64), 0.0f, 1.0f);
+      res_color = q * vec4(1,0,0,1) + (1 - q) * vec4(0,0,1,1);
+    }
+  }
+  break;
+
+  case MULTI_RENDER_MODE_TEX_COORDS:
+  {
+    res_color = vec4(tc.x,tc.y,0,1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_DIFFUSE:
+  {
+    vec4 color = vec4(0,0,1,1);
+    if (type == TYPE_SDF_SBS_COL)
+    {
+      color.x = round(hit.coords[0])/255.0f;
+      color.y = fract(hit.coords[0]);
+      color.z = round(hit.coords[1])/255.0f;
+    }
+    else
+    {
+      uint matId = m_matIdbyPrimId[m_matIdOffsets[geomId].x + hit.primId % m_matIdOffsets[geomId].y];
+      color = m_materials[matId].type == MULTI_RENDER_MATERIAL_TYPE_COLORED ? m_materials[matId].base_color : textureLod(m_textures[nonuniformEXT(m_materials[matId].texId)], tc, 0);
+    }
+    res_color = vec4(color.xyz, 1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_LAMBERT:
+  case MULTI_RENDER_MODE_LAMBERT_NO_TEX:
+  case MULTI_RENDER_MODE_LOD:
+  {
+    vec3 color = vec3(0,0,1);
+    if (ubo.m_preset.render_mode == MULTI_RENDER_MODE_LAMBERT_NO_TEX)
+      color = vec3(1,1,1);
+    else if (ubo.m_preset.render_mode == MULTI_RENDER_MODE_LOD)
+      color = (decodeRGBA8(m_lod_palette[hit.primId % palette_size])).xyz;
+    else if (type == TYPE_SDF_SBS_COL || type == TYPE_GRAPHICS_PRIM)
+    {
+      color.x = round(hit.coords[0])/255.0f;
+      color.y = fract(hit.coords[0]);
+      color.z = round(hit.coords[1])/255.0f;
+    }
+    else
+    {
+      uint matId = m_matIdbyPrimId[m_matIdOffsets[geomId].x + hit.primId % m_matIdOffsets[geomId].y];
+      color = (m_materials[matId].type == MULTI_RENDER_MATERIAL_TYPE_COLORED ?
+                        m_materials[matId].base_color : textureLod(m_textures[nonuniformEXT(m_materials[matId].texId)], tc, 0)).xyz;
+    }
+
+    vec3 final_color = vec3(0,0,0);
+    for (int i=0;i<ubo.m_lights_size;i++)
+    {
+      if (m_lights[i].type == LIGHT_TYPE_DIRECT)
+      {
+        float q = max(0.0f, dot(norm, m_lights[i].space));
+        final_color += m_lights[i].color * color * q;
+      }
+      else if (m_lights[i].type == LIGHT_TYPE_POINT)
+      {
+        vec3 surf_pos = rayPos.xyz + hit.t * rayDir.xyz;
+        vec3 dir = m_lights[i].space - surf_pos;
+        float l = length(dir);
+        dir /= l;
+        float q = max(0.0f, dot(norm, dir));
+        final_color += m_lights[i].color * color * q / (l*l);
+      }
+      else
+        final_color += m_lights[i].color * color;
+    }
+
+    res_color = vec4(final_color, 1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_PHONG:
+  case MULTI_RENDER_MODE_PHONG_NO_TEX:
+  {
+    const float Kd = 0.25f;
+    const float Ks = 0.25f;
+    const int spec_pow = 32;
+    const float BIAS = 1e-6f;
+
+    vec3 color = vec3(0,0,1);
+    if (ubo.m_preset.render_mode == MULTI_RENDER_MODE_PHONG_NO_TEX)
+      color = vec3(1,1,1);
+    else if (type == TYPE_SDF_SBS_COL || type == TYPE_GRAPHICS_PRIM)
+    {
+      color.x = round(hit.coords[0])/255.0f;
+      color.y = fract(hit.coords[0]);
+      color.z = round(hit.coords[1])/255.0f;
+    }
+    else
+    {
+      uint matId = m_matIdbyPrimId[m_matIdOffsets[geomId].x + hit.primId % m_matIdOffsets[geomId].y];
+      color = (m_materials[matId].type == MULTI_RENDER_MATERIAL_TYPE_COLORED ?
+                        m_materials[matId].base_color : textureLod(m_textures[nonuniformEXT(m_materials[matId].texId)], tc, 0)).xyz;
+    }
+
+    vec3 final_color = vec3(0,0,0);
+    for (int i=0;i<ubo.m_lights_size;i++)
+    {
+      if (m_lights[i].type == LIGHT_TYPE_AMBIENT)
+      {
+        final_color += m_lights[i].color * color;
+      }
+      else
+      {
+        vec3 surf_pos = rayPos.xyz + (hit.t - BIAS) * rayDir.xyz;
+        vec3 light_dir = vec3(1,1,1);
+        float light_dist = 1.0f;
+        if (m_lights[i].type == LIGHT_TYPE_DIRECT)
+        {
+          light_dir = m_lights[i].space;
+          light_dist = 1.0f;
+          float q = max(0.0f, dot(norm, m_lights[i].space));
+          final_color += m_lights[i].color * color * q;
+        }
+        else if (m_lights[i].type == LIGHT_TYPE_POINT)
+        {
+          vec3 dir = m_lights[i].space - surf_pos;
+          float l = length(dir);
+
+          light_dir  = dir / l;
+          light_dist = l;
+        }
+
+        CRT_Hit shadowHit = getRayNearestHit(vec4(surf_pos, rayPos.w), vec4(light_dir, rayDir.w));
+        float shade = (shadowHit.primId == 0xFFFFFFFF) ? 1 : 0;
+        vec3 view_dir = rayDir.xyz;
+        vec3 reflect = -1.0f*light_dir + 2.0f * dot(norm, light_dir) * norm;
+        vec3 f_col = (shade * m_lights[i].color * (Kd * max(0.0f, dot(norm, light_dir)) + Ks * pow(max(0.0f, dot(norm, reflect)), float(spec_pow)))) * color;
+        final_color += f_col;
+      }
+    }
+
+    res_color = vec4(final_color, 1);
+  }
+  break;
+
+  case MULTI_RENDER_MODE_PBR:
+  {
+    uint matId = m_matIdbyPrimId[m_matIdOffsets[geomId].x + hit.primId % m_matIdOffsets[geomId].y];
+
+    vec3 baseColor = (m_materials[matId].type == MULTI_RENDER_MATERIAL_TYPE_COLORED ?
+                        m_materials[matId].base_color : textureLod(m_textures[nonuniformEXT(m_materials[matId].texId)], tc, 0)).xyz;
+    float metallic = m_materials[matId].metallic;
+    float roughness = m_materials[matId].roughness;
+
+    float alpha = roughness * roughness;
+    float f0 = 0.04f;
+
+    vec3 surf_pos = rayPos.xyz + hit.t * rayDir.xyz;
+    vec3 eye_dir = -1 * rayDir.xyz;
+    float NV = dot(norm, eye_dir);
+
+    vec3 final_color = vec3(0,0,0);
+    for (int i = 0; i < ubo.m_lights_size; i++)
+    {
+      vec3 light_dir = vec3(1,1,1);
+      if (m_lights[i].type == LIGHT_TYPE_DIRECT)
+      {
+        light_dir = m_lights[i].space;
+      }
+      else if (m_lights[i].type == LIGHT_TYPE_POINT)
+      {
+        light_dir = m_lights[i].space - surf_pos;
+        float l = length(light_dir);
+        light_dir = light_dir / l;
+      }
+      vec3 half_vector = eye_dir + light_dir;
+      float h = length(half_vector);
+      half_vector = half_vector / h;
+
+      float NH = dot(norm, half_vector);
+      float NL = dot(norm, light_dir);
+      float HL = dot(half_vector, light_dir);
+      float HV = dot(half_vector, eye_dir);
+
+      float D = alpha * max(0.0f, NH) / max(M_PI * float(pow(NH * NH * (alpha - 1.0f) + 1.0f, 2.0f)), 0.00001f);
+      float V =         max(0.0f, HL) / max(abs(NL) + sqrt(alpha + (1 - alpha) * NL * NL), 0.00001f);
+            V*=         max(0.0f, HV) / max(abs(NV) + sqrt(alpha + (1 - alpha) * NV * NV), 0.00001f);
+
+      float specular_brdf = V * D;
+      vec3 diffuse_brdf = 1.0f / M_PI * baseColor;
+
+      vec3 metal_brdf = specular_brdf * (baseColor + (1.0f - baseColor) * pow(1.0f - abs(HV), 5.0f));
+      float F = f0 + (1.0f - f0) * pow(1.0f - abs(HV), 5.0f);
+      vec3 dielectric_brdf = (1.0f - F) * diffuse_brdf + F * specular_brdf;
+
+      vec3 brdf = (1.0f - metallic) * dielectric_brdf + metallic * metal_brdf;
+
+      final_color += brdf * max(NL, 0.0f);
+    }
+
+    res_color = vec4(final_color, 1);
+  }
+  break;
+
+  default:
+    break;
+  }
+
+  // if (m_preset.debug_prim_id == hit.primId &&
+  //     m_preset.debug_prim_id != 0xFFFFFFFF)
+  // {
+  //   res_color.x += 0.5;
+  // }
+
+  return res_color;
+
+}
+
+void kernel_initEyeRay(uint tidX, vec2 d, inout vec4 rayPosAndNear, inout vec4 rayDirAndFar) 
+{
+  
+  const uint XY = m_packedXY[tidX];
+  const uint x = (XY & 0x0000FFFF);
+  const uint y = (XY & 0xFFFF0000) >> 16;
+
+  vec3 rayDir = EyeRayDirNormalized((float(x)+d.x)/float(ubo.m_packedXY_width), (float(y)+d.y)/float(ubo.m_packedXY_height), ubo.m_proj_inv);
+  vec3 rayPos = vec3(0,0,0);
+
+  transform_ray3f(ubo.m_world_view_inv,
+                  rayPos, rayDir);
+
+  rayPosAndNear = vec4(rayPos, 0.0f);
+  rayDirAndFar  = vec4(rayDir, 1e9f);
+
+}
+
+///////////////////////////////////////////////////////////////// subkernels here
+
+void main()
+{
+  ///////////////////////////////////////////////////////////////// prolog
+  const uint tidX = uint(gl_GlobalInvocationID[0]); 
+  ///////////////////////////////////////////////////////////////// prolog
+  
+  if (tidX >= ubo.m_packedXY_size)
+    return;
+
+  const uint XY = m_packedXY[tidX];
+  const uint x = (XY & 0x0000FFFF);
+  const uint y = (XY & 0xFFFF0000) >> 16;
+
+  if (x >= ubo.m_width || y >= ubo.m_height)
+    return;
+
+  vec4 res_color = vec4(0,0,0,0);
+  uint spp_sqrt = uint32_t(sqrt(float(ubo.m_preset.spp)));
+  float i_spp_sqrt = 1.0f/float(spp_sqrt);
+
+  for (uint i = 0; i < ubo.m_preset.spp; i++)
+  {
+    vec2 d = ubo.m_preset.ray_gen_mode == RAY_GEN_MODE_RANDOM ? rand2(x, y, i + ubo.m_seed % 2) : i_spp_sqrt*vec2(i/spp_sqrt+0.5,i%spp_sqrt+0.5);
+    vec4 rayPosAndNear,  rayDirAndFar;
+    kernel_initEyeRay(tidX, d, rayPosAndNear, rayDirAndFar);
+    vec4 tmp_color = kernel_rayTrace(tidX, rayPosAndNear, rayDirAndFar);
+    if (ubo.m_preset_dr.debug_render_mode == DR_DEBUG_RENDER_MODE_BRICK_BORDER && tmp_color.x == 0.25f && tmp_color.y == 1.f && tmp_color.z == 1.f)
+    {
+      res_color = float(ubo.m_preset.spp) * tmp_color;
+      break;
+    }
+    res_color += tmp_color;
+  }
+  out_color[y * ubo.m_width + x] = res_color / vec4(ubo.m_preset.spp);
+
+}
+

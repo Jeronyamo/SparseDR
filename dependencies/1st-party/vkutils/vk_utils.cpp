@@ -305,21 +305,19 @@ namespace vk_utils {
     VK_CHECK_RESULT(local_vkCreateDebugReportCallbackEXT(a_instance, &createInfo, nullptr, a_debugReportCallback));
   }
 
-  static constexpr uint32_t SCORE_SUPPORTED_DEVICE = 1;
-  static constexpr uint32_t SCORE_KNOWN_VENDOR     = 2;
-  static constexpr uint32_t SCORE_NVIDIA           = 3;
-  static constexpr uint32_t SCORE_USER_CHOICE      = 4;
+  static constexpr uint32_t SCORE_OTHER  = 1;
+  static constexpr uint32_t SCORE_INTEGRATED  = 2;
+  static constexpr uint32_t SCORE_DISCRETE    = 3;
+  static constexpr uint32_t SCORE_USER_CHOICE = 4;
 
-  uint32_t getScoreByName(const char *device_name)
+  uint32_t getScoreByType(VkPhysicalDeviceType deviceType)
   {
-    if (strstr(device_name, "NVIDIA") != nullptr)
-      return SCORE_NVIDIA;
-    if (strstr(device_name, "AMD") != nullptr)
-      return SCORE_KNOWN_VENDOR;
-    if (strstr(device_name, "Intel") != nullptr)
-      return SCORE_KNOWN_VENDOR;
-    
-    return SCORE_SUPPORTED_DEVICE;
+    if (deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+      return SCORE_DISCRETE;
+    if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+      return SCORE_INTEGRATED;
+
+    return SCORE_OTHER;
   }
 
   VkPhysicalDevice findPhysicalDevice(VkInstance a_instance, bool a_printInfo, unsigned a_preferredDeviceId, std::vector<const char *> a_deviceExt)
@@ -328,7 +326,8 @@ namespace vk_utils {
     vkEnumeratePhysicalDevices(a_instance, &deviceCount, nullptr);
     if (deviceCount == 0)
     {
-      RUN_TIME_ERROR("vk_utils::findPhysicalDevice, no Vulkan devices found");
+      std::cout << "[vk_utils::findPhysicalDevice]: no Vulkan devices found at all!" << std::endl;
+      return VK_NULL_HANDLE;
     }
 
     std::vector<VkPhysicalDevice> devices(deviceCount);
@@ -357,10 +356,10 @@ namespace vk_utils {
         uint32_t curDeviceScore = 0;
         if (a_preferredDeviceId == i) // this device is explicitly chosen by the user
           curDeviceScore = SCORE_USER_CHOICE;
-        else if (a_preferredDeviceId == CHOOSE_DEVICE_BY_NAME) // get score by name, prefer NVIDIA GPU if available
-          curDeviceScore = getScoreByName(props.deviceName);
+        else if (a_preferredDeviceId == CHOOSE_DEVICE_AUTO) // get score by name, prefer NVIDIA GPU if available
+          curDeviceScore = getScoreByType(props.deviceType);
         else // this device supports all requested extensions, choose it if there are no better options
-          curDeviceScore = SCORE_SUPPORTED_DEVICE; 
+          curDeviceScore = SCORE_OTHER;
 
         if (curDeviceScore > preferredDeviceScore)
         {
@@ -400,7 +399,7 @@ namespace vk_utils {
     }
 
     if (physicalDevice == VK_NULL_HANDLE)
-      RUN_TIME_ERROR("vk_utils::findPhysicalDevice, no Vulkan devices supporting requested extensions were found");
+      std::cout << "[vk_utils::findPhysicalDevice]: no Vulkan devices supporting requested extensions were found" << std::endl;
 
     return physicalDevice;
   }

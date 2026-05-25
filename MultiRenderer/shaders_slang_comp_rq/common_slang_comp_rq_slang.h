@@ -82,10 +82,10 @@ complex operator/(float a, complex b)
   return make_complex((a * b.re) / norm, (-a * b.im) / norm);
 }
 
-#define IMAGE2D_H 
 #define DISABLE_CSGDNF 
 #define DISABLE_OPENVDB 
 #define MAXFLOAT FLT_MAX
+#define IMAGE2D_H 
 static const uint NONE = 0x00000000;
 static const uint BUILD_LOW = 0x00000001;
 static const uint BUILD_MEDIUM = 0x00000002;

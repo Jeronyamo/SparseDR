@@ -1,0 +1,298 @@
+{
+  metrics_dir:s = "saves/DRTests/"
+  device_type:e_RenderDevice = DEVICE_GPU
+
+  test_scenes:arr = { "ArmadilloNew",     "BunnyNew",     "DragonNew",     "HappyNew",     "NefertitiNew",     "TeapotNew" }
+  test_scenes:arr = { "ArmadilloNew1024", "BunnyNew1024", "DragonNew1024", "HappyNew1024", "NefertitiNew1024", "TeapotNew1024" }
+  test_scenes:arr = { "ArmadilloBase",    "BunnyBase",    "DragonBase",    "HappyBase",    "NefertitiBase",    "TeapotBase" }
+
+
+// Experiment templates
+
+  TemplateBase {
+    clear_out_dir:b = false
+    reconstruct:b = true
+    compare_to_reference:b = true
+
+    model:s = "Template"
+    experiment:s = "Base"
+    input_type:e_DRBenchmarkInputType = DR_BENCHMARK_INPUT_MESH_PATH
+    width:i = 512
+    height:i = 512
+    render_mode:e_MultiRenderMode = MULTI_RENDER_MODE_LAMBERT_NO_TEX
+    border_sampling_mode:e_DRBorderSampling = DR_BORDER_SAMPLING_RANDOM
+    intersection_mode:e_SDFNodeIntersect = SDF_OCTREE_NODE_INTERSECT_ST
+    start_grid_size:i = 32
+    checkpoint_offset:i = 0
+    num_sensor_theta:i = 10
+    num_sensor_phi:i = 2
+    sensor_radius:r = 1.3
+    sensor_height:r = 0.5
+    sphere_radius:r = 0.3
+
+    Lights {
+      Light_0 {
+        pos_or_dir:p3 = 1.0, 1.0, 1.0
+        color:p3 = 0.3, 0.3, 0.3
+        type:e_LightType = LIGHT_TYPE_DIRECT
+      }
+
+      Light_1 {
+        pos_or_dir:p3 = -1.0, -1.0, -1.0
+        color:p3 = 0.3, 0.3, 0.3
+        type:e_LightType = LIGHT_TYPE_DIRECT
+      }
+
+      Light_2 {
+        pos_or_dir:p3 = 1.0, 1.0, 1.0
+        color:p3 = 0.15, 0.15, 0.15
+        type:e_LightType = LIGHT_TYPE_AMBIENT
+      }
+    }
+
+    Preset_0 {
+      iters:i = 200
+      reg_lambda:r = 0.000010
+      redistancing_type:e_DRRedistancingType = DR_REDISTANCING_TYPE_SPARSE
+      border_relax_eps:r = 0.000100
+      lr:r = 0.020000
+      batch_size:i = 5
+      spp:i = 64
+      border_spp:i = 4
+      ray_gen_mode:e_RayGenMode = RAY_GEN_MODE_REGULAR
+      debug_interval:i = 2
+      debug_mega_pixel_size:i = 0
+      debug_mega_view_id:i = 7
+    }
+    Preset_1 { // Upsampling is applied between presets, each new preset contains differences to previous one
+      lr:r = 0.010000
+    }
+    Preset_2 {
+      reg_lambda:r = 0.00000
+      lr:r = 0.005000
+    }
+    Preset_3 {
+      lr:r = 0.002000
+    }
+    Preset_4 {
+      iters:i = 100
+      lr:r = 0.000700
+    }
+  }
+
+  TemplateNew {
+    clear_out_dir:b = false
+    reconstruct:b = true
+    compare_to_reference:b = true
+
+    model:s = "Template"
+    experiment:s = "New"
+    input_type:e_DRBenchmarkInputType = DR_BENCHMARK_INPUT_MESH_PATH
+    width:i = 512
+    height:i = 512
+    render_mode:e_MultiRenderMode = MULTI_RENDER_MODE_LAMBERT_NO_TEX
+    border_sampling_mode:e_DRBorderSampling = DR_BORDER_SAMPLING_RANDOM
+    intersection_mode:e_SDFNodeIntersect = SDF_OCTREE_NODE_INTERSECT_NEWTON
+    start_grid_size:i = 32
+    checkpoint_offset:i = 0
+    num_sensor_theta:i = 10
+    num_sensor_phi:i = 2
+    sensor_radius:r = 1.3
+    sensor_height:r = 0.5
+    sphere_radius:r = 0.3
+
+    Lights {
+      Light_0 {
+        pos_or_dir:p3 = 1.0, 1.0, 1.0
+        color:p3 = 0.3, 0.3, 0.3
+        type:e_LightType = LIGHT_TYPE_DIRECT
+      }
+
+      Light_1 {
+        pos_or_dir:p3 = -1.0, -1.0, -1.0
+        color:p3 = 0.3, 0.3, 0.3
+        type:e_LightType = LIGHT_TYPE_DIRECT
+      }
+
+      Light_2 {
+        pos_or_dir:p3 = 1.0, 1.0, 1.0
+        color:p3 = 0.15, 0.15, 0.15
+        type:e_LightType = LIGHT_TYPE_AMBIENT
+      }
+    }
+
+    Preset_0 {
+      iters:i = 200
+      reg_lambda:r = 0.00000
+      redistancing_type:e_DRRedistancingType = DR_REDISTANCING_TYPE_SPARSE_ACCEL
+      border_relax_eps:r = 0.000100
+      lr:r = 0.020000
+      batch_size:i = 5
+      spp:i = 16
+      border_spp:i = 121
+      ray_gen_mode:e_RayGenMode = RAY_GEN_MODE_REGULAR
+      debug_interval:i = 2
+      debug_mega_pixel_size:i = 0
+      debug_mega_view_id:i = 7
+    }
+    Preset_1 { // Upsampling is applied between presets, each new preset contains differences to previous one
+      lr:r = 0.010000
+    }
+    Preset_2 {
+      reg_lambda:r = 0.00000
+      lr:r = 0.005000
+    }
+    Preset_3 {
+      iters:i = 100
+      lr:r = 0.002000
+    }
+    Preset_4 {
+      lr:r = 0.000700
+    }
+    Preset_5 {
+      lr:r = 0.000700
+    }
+    Preset_6 {
+      lr:r = 0.000700
+    }
+  }
+
+  TemplateNew1024 extends TemplateNew {
+    experiment:s = "New1024"
+    width:i = 1024
+    height:i = 1024
+  }
+
+
+// Experiments
+
+  ArmadilloBase extends TemplateBase {
+    scene_fpath:s = "../models/Armadillo.obj"
+    model:s = "Armadillo"
+
+    Transform {
+        rotate:p3 = 0.0, 180.0, 0.0
+    }
+  }
+
+  ArmadilloNew extends TemplateNew {
+    scene_fpath:s = "../models/Armadillo.obj"
+    model:s = "Armadillo"
+
+    Transform {
+        rotate:p3 = 0.0, 180.0, 0.0
+    }
+  }
+
+  ArmadilloNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/Armadillo.obj"
+    model:s = "Armadillo"
+
+    Transform {
+        rotate:p3 = 0.0, 180.0, 0.0
+    }
+  }
+
+
+
+  BunnyBase extends TemplateBase {
+    scene_fpath:s = "scenes/01_simple_scenes/data/bunny.vsgf"
+    model:s = "Bunny"
+  }
+
+  BunnyNew extends TemplateNew {
+    scene_fpath:s = "scenes/01_simple_scenes/data/bunny.vsgf"
+    model:s = "Bunny"
+  }
+
+  BunnyNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "scenes/01_simple_scenes/data/bunny.vsgf"
+    model:s = "Bunny"
+  }
+
+
+
+  DragonBase extends TemplateBase {
+    scene_fpath:s = "../models/xyzrgb_dragon.obj"
+    model:s = "Dragon"
+  }
+
+  DragonNew extends TemplateNew {
+    scene_fpath:s = "../models/xyzrgb_dragon.obj"
+    model:s = "Dragon"
+  }
+
+  DragonNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/xyzrgb_dragon.obj"
+    model:s = "Dragon"
+  }
+
+
+
+  HappyBase extends TemplateBase {
+    scene_fpath:s = "../models/happy.obj"
+    model:s = "Happy"
+  }
+
+  HappyNew extends TemplateNew {
+    scene_fpath:s = "../models/happy.obj"
+    model:s = "Happy"
+  }
+
+  HappyNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/happy.obj"
+    model:s = "Happy"
+  }
+
+
+
+  NefertitiBase extends TemplateBase {
+    scene_fpath:s = "../models/nefertiti.obj"
+    model:s = "Nefertiti"
+
+    Transform {
+        rotate:p3 = -90.0, 0.0, 0.0
+    }
+  }
+
+  NefertitiNew extends TemplateNew {
+    scene_fpath:s = "../models/nefertiti.obj"
+    model:s = "Nefertiti"
+
+    Transform {
+        rotate:p3 = -90.0, 0.0, 0.0
+    }
+  }
+
+  NefertitiNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/nefertiti.obj"
+    model:s = "Nefertiti"
+
+    Transform {
+        rotate:p3 = -90.0, 0.0, 0.0
+    }
+  }
+
+
+
+  TeapotBase extends TemplateBase {
+    scene_fpath:s = "../models/teapot.obj"
+    model:s = "Teapot"
+  }
+
+  TeapotNew extends TemplateNew {
+    scene_fpath:s = "../models/teapot.obj"
+    model:s = "Teapot"
+  }
+
+  TeapotNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/teapot.obj"
+    model:s = "Teapot"
+  }
+
+
+  DetailNew1024 extends TemplateNew1024 {
+    scene_fpath:s = "../models/ABC_88060/mesh.obj"
+    model:s = "Detail"
+  }
+}

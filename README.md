@@ -1,3 +1,11 @@
+# SparseDR
+
+SparseDR is made within LiteRT ecosystem. Compilation:
+
+    cmake -S . -B build_release -DCMAKE_BUILD_TYPE=Release -DUSE_VULKAN=On
+
+    cmake --build build_release -j16
+
 # LiteRT
 
 LiteRT is main repository of graphics group if the GML lab.
